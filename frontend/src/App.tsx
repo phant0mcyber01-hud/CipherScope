@@ -1,0 +1,604 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { api } from './api';
+import { CommandPalette } from './components/CommandPalette';
+import { ExperimentsView } from './components/ExperimentsView';
+import { FileStegoView } from './components/FileStegoView';
+import { Header, type ActiveView } from './components/Header';
+import { IOPane, type OutputTab } from './components/IOPane';
+import { OperationsPane } from './components/OperationsPane';
+import { RecipePane } from './components/RecipePane';
+import { StatusBar } from './components/StatusBar';
+import { t } from './i18n';
+import type { SamplePreset } from './samples';
+import type {
+  AnalyzeResult,
+  ExperimentRecord,
+  Lang,
+  MagicResult,
+  OperationSpec,
+  PipelineResult,
+  RecipeStep,
+  SavedRecipeRecord,
+} from './types';
+
+function makeUid() {
+  return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export function App() {
+  const [lang, setLang] = useState<Lang>('ru');
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+    try {
+      const saved = localStorage.getItem('cipherscope_theme');
+      return saved === 'light' ? 'light' : 'dark';
+    } catch {
+      return 'dark';
+    }
+  });
+  const [view, setView] = useState<ActiveView>('workbench');
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [operations, setOperations] = useState<OperationSpec[]>([]);
+  const [pluginCount, setPluginCount] = useState(0);
+
+  const isDesktop = useMemo(() => {
+    try {
+      return new URLSearchParams(window.location.search).get('mode') === 'desktop';
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const [input, setInput] = useState(
+    'Wkh txlfn eurzq ira mxpsv ryhu wkh odcb grj. Zhofrph slojulp wr FlskhuVfrsh.'
+  );
+  const [steps, setSteps] = useState<RecipeStep[]>([
+    {
+      uid: 'init-caesar',
+      op_id: 'caesar',
+      params: { mode: 'decrypt', shift: 3, alphabet: 'EN', custom_alphabet: '' },
+      enabled: true,
+      breakpoint: false,
+    },
+  ]);
+  const [autoBake, setAutoBake] = useState(true);
+
+  const [pipelineResult, setPipelineResult] = useState<PipelineResult | null>(null);
+  const [isRunning, setIsRunning] = useState(false);
+
+  const [analysis, setAnalysis] = useState<AnalyzeResult | null>(null);
+  const [analysisLoading, setAnalysisLoading] = useState(false);
+
+  const [magic, setMagic] = useState<MagicResult | null>(null);
+  const [magicLoading, setMagicLoading] = useState(false);
+
+  const [activeTab, setActiveTab] = useState<OutputTab>('output');
+  const [toast, setToast] = useState<string | null>(null);
+
+  // Save modals
+  const [saveExpOpen, setSaveExpOpen] = useState(false);
+  const [expTitle, setExpTitle] = useState('');
+  const [expTags, setExpTags] = useState('');
+  const [expNotes, setExpNotes] = useState('');
+
+  const [saveRecOpen, setSaveRecOpen] = useState(false);
+  const [recName, setRecName] = useState('');
+  const [recDesc, setRecDesc] = useState('');
+
+  const tr = t(lang);
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    try {
+      localStorage.setItem('cipherscope_theme', theme);
+    } catch {
+      // ignore
+    }
+  }, [theme]);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 2400);
+  }, []);
+
+  const opMap = useMemo(() => {
+    const m = new Map<string, OperationSpec>();
+    operations.forEach((o) => m.set(o.id, o));
+    return m;
+  }, [operations]);
+
+  useEffect(() => {
+    api
+      .getOperations()
+      .then((res) => {
+        setOperations(res.operations);
+        setPluginCount(res.operations.filter((o) => o.source === 'plugin').length);
+      })
+      .catch((err) => showToast(`Failed to load operations: ${err.message}`));
+  }, [showToast]);
+
+  const executePipeline = useCallback(
+    async (curInput = input, curSteps = steps) => {
+      setIsRunning(true);
+      try {
+        const res = await api.runPipeline(curInput, curSteps);
+        setPipelineResult(res);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Pipeline error');
+      } finally {
+        setIsRunning(false);
+      }
+    },
+    [input, steps, showToast]
+  );
+
+  // Global keyboard shortcuts: Ctrl+K Palette, Ctrl+Enter Bake
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        executePipeline();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [executePipeline]);
+
+  // Auto-bake debounce
+  const bakeTimer = useRef<number | null>(null);
+  useEffect(() => {
+    if (!autoBake || operations.length === 0) return;
+    if (bakeTimer.current) window.clearTimeout(bakeTimer.current);
+    bakeTimer.current = window.setTimeout(() => {
+      executePipeline(input, steps);
+    }, 180);
+    return () => {
+      if (bakeTimer.current) window.clearTimeout(bakeTimer.current);
+    };
+  }, [input, steps, autoBake, operations.length, executePipeline]);
+
+  // Auto-analyze debounce
+  const analyzeTimer = useRef<number | null>(null);
+  useEffect(() => {
+    if (!input.trim()) {
+      setAnalysis(null);
+      return;
+    }
+    if (analyzeTimer.current) window.clearTimeout(analyzeTimer.current);
+    analyzeTimer.current = window.setTimeout(async () => {
+      setAnalysisLoading(true);
+      try {
+        const res = await api.analyze(input, 'auto');
+        setAnalysis(res);
+      } catch {
+        // ignore silent background errors
+      } finally {
+        setAnalysisLoading(false);
+      }
+    }, 320);
+    return () => {
+      if (analyzeTimer.current) window.clearTimeout(analyzeTimer.current);
+    };
+  }, [input]);
+
+  const handleAddOp = (op: OperationSpec) => {
+    const defaults: Record<string, string | number | boolean> = {};
+    for (const p of op.params) defaults[p.name] = p.default;
+    setSteps((prev) => [
+      ...prev,
+      { uid: makeUid(), op_id: op.id, params: defaults, enabled: true, breakpoint: false },
+    ]);
+    setView('workbench');
+  };
+
+  const handleAddSuggested = (opId: string, params: Record<string, string | number | boolean>) => {
+    const op = opMap.get(opId);
+    const merged: Record<string, string | number | boolean> = {};
+    if (op) {
+      for (const p of op.params) merged[p.name] = p.default;
+    }
+    Object.assign(merged, params);
+    setSteps((prev) => [
+      ...prev,
+      { uid: makeUid(), op_id: opId, params: merged, enabled: true, breakpoint: false },
+    ]);
+    setActiveTab('output');
+  };
+
+  const handleApplyRecipeList = (
+    recipe: { op_id: string; params: Record<string, string | number | boolean>; enabled?: boolean; breakpoint?: boolean }[]
+  ) => {
+    const mapped: RecipeStep[] = recipe.map((r) => {
+      const op = opMap.get(r.op_id);
+      const merged: Record<string, string | number | boolean> = {};
+      if (op) {
+        for (const p of op.params) merged[p.name] = p.default;
+      }
+      Object.assign(merged, r.params ?? {});
+      return {
+        uid: makeUid(),
+        op_id: r.op_id,
+        params: merged,
+        enabled: r.enabled ?? true,
+        breakpoint: r.breakpoint ?? false,
+      };
+    });
+    setSteps(mapped);
+    setActiveTab('output');
+    executePipeline(input, mapped);
+  };
+
+  const handleRunMagic = async () => {
+    if (!input.trim()) return;
+    setView('workbench');
+    setActiveTab('magic');
+    setMagicLoading(true);
+    try {
+      const res = await api.magic(input, 'auto');
+      setMagic(res);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Magic search failed');
+    } finally {
+      setMagicLoading(false);
+    }
+  };
+
+  const handleReloadPlugins = async () => {
+    try {
+      const res = await api.reloadPlugins();
+      setOperations(res.operations);
+      const pCount = res.operations.filter((o) => o.source === 'plugin').length;
+      setPluginCount(pCount);
+      showToast(`Plugins reloaded (${pCount} ops)`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Plugin reload failed');
+    }
+  };
+
+  const handleLoadSample = (sample: SamplePreset) => {
+    setInput(sample.input);
+    const mapped: RecipeStep[] = sample.steps.map((s) => ({ ...s, uid: makeUid() }));
+    setSteps(mapped);
+    setView('workbench');
+    setActiveTab('output');
+    setMagic(null);
+  };
+
+  const handleExportJson = () => {
+    const payload = {
+      format: 'cipherscope-recipe/v1',
+      name: 'CipherScope Recipe',
+      steps: steps.map((s) => ({
+        op_id: s.op_id,
+        params: s.params,
+        enabled: s.enabled,
+        breakpoint: s.breakpoint,
+      })),
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'cipherscope-recipe.json';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportJson = (raw: string) => {
+    try {
+      const parsed = JSON.parse(raw);
+      const list = Array.isArray(parsed) ? parsed : parsed.steps;
+      if (!Array.isArray(list)) throw new Error('Expected a steps array.');
+      handleApplyRecipeList(list);
+      showToast('Recipe imported');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Invalid recipe JSON');
+    }
+  };
+
+  const handleSaveExperiment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!expTitle.trim()) return;
+    try {
+      await api.createExperiment({
+        title: expTitle.trim(),
+        input_text: input,
+        recipe: steps,
+        output_preview: pipelineResult?.output.text ?? '',
+        notes: expNotes.trim(),
+        tags: expTags.trim(),
+      });
+      setSaveExpOpen(false);
+      setExpTitle('');
+      setExpTags('');
+      setExpNotes('');
+      showToast('Experiment saved');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to save experiment');
+    }
+  };
+
+  const handleSaveRecipe = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!recName.trim()) return;
+    try {
+      await api.createRecipe(recName.trim(), recDesc.trim(), steps);
+      setSaveRecOpen(false);
+      setRecName('');
+      setRecDesc('');
+      showToast('Recipe saved');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to save recipe');
+    }
+  };
+
+  const handleLoadExperiment = (exp: ExperimentRecord) => {
+    setInput(exp.input_text);
+    handleApplyRecipeList(exp.recipe);
+    setView('workbench');
+    showToast(`Loaded "${exp.title}"`);
+  };
+
+  const handleLoadSavedRecipe = (rec: SavedRecipeRecord) => {
+    handleApplyRecipeList(rec.recipe);
+    setView('workbench');
+    showToast(`Loaded recipe "${rec.name}"`);
+  };
+
+  return (
+    <div className="flex min-h-screen flex-col bg-canvas text-cs-text lg:h-screen lg:overflow-hidden">
+      <Header
+        view={view}
+        setView={setView}
+        lang={lang}
+        toggleLang={() => setLang((l) => (l === 'ru' ? 'en' : 'ru'))}
+        theme={theme}
+        toggleTheme={() => setTheme((th) => (th === 'dark' ? 'light' : 'dark'))}
+        autoBake={autoBake}
+        setAutoBake={setAutoBake}
+        onQuickMagic={handleRunMagic}
+        isMagicRunning={magicLoading}
+        pluginCount={pluginCount}
+        onReloadPlugins={handleReloadPlugins}
+        onOpenPalette={() => setPaletteOpen(true)}
+        isDesktop={isDesktop}
+      />
+
+      {view === 'workbench' && (
+        <main className="grid flex-1 grid-cols-1 lg:min-h-0 lg:grid-cols-[285px_345px_1fr] lg:grid-rows-[minmax(0,1fr)] lg:overflow-hidden">
+          <OperationsPane operations={operations} lang={lang} onAdd={handleAddOp} />
+          <RecipePane
+            steps={steps}
+            stepTraces={pipelineResult?.steps ?? []}
+            opMap={opMap}
+            lang={lang}
+            isRunning={isRunning}
+            onUpdateParam={(uid, name, val) =>
+              setSteps((prev) =>
+                prev.map((s) => (s.uid === uid ? { ...s, params: { ...s.params, [name]: val } } : s))
+              )
+            }
+            onMove={(uid, dir) =>
+              setSteps((prev) => {
+                const idx = prev.findIndex((s) => s.uid === uid);
+                const nextIdx = idx + dir;
+                if (idx < 0 || nextIdx < 0 || nextIdx >= prev.length) return prev;
+                const copy = [...prev];
+                const [item] = copy.splice(idx, 1);
+                copy.splice(nextIdx, 0, item);
+                return copy;
+              })
+            }
+            onReorder={(fromIdx, toIdx) =>
+              setSteps((prev) => {
+                if (fromIdx < 0 || toIdx < 0 || fromIdx >= prev.length || toIdx >= prev.length) return prev;
+                const copy = [...prev];
+                const [item] = copy.splice(fromIdx, 1);
+                copy.splice(toIdx, 0, item);
+                return copy;
+              })
+            }
+            onDuplicate={(uid) =>
+              setSteps((prev) => {
+                const idx = prev.findIndex((s) => s.uid === uid);
+                if (idx < 0) return prev;
+                const target = prev[idx];
+                const clone: RecipeStep = {
+                  ...target,
+                  uid: makeUid(),
+                  params: { ...target.params },
+                };
+                const copy = [...prev];
+                copy.splice(idx + 1, 0, clone);
+                return copy;
+              })
+            }
+            onToggleEnabled={(uid) =>
+              setSteps((prev) => prev.map((s) => (s.uid === uid ? { ...s, enabled: !s.enabled } : s)))
+            }
+            onToggleBreakpoint={(uid) =>
+              setSteps((prev) => prev.map((s) => (s.uid === uid ? { ...s, breakpoint: !s.breakpoint } : s)))
+            }
+            onRemove={(uid) => setSteps((prev) => prev.filter((s) => s.uid !== uid))}
+            onClear={() => setSteps([])}
+            onBake={() => executePipeline(input, steps)}
+            onMagic={handleRunMagic}
+            onOpenSaveExp={() => setSaveExpOpen(true)}
+            onOpenSaveRecipe={() => setSaveRecOpen(true)}
+            onExportJson={handleExportJson}
+            onImportJson={handleImportJson}
+            onOpenPalette={() => setPaletteOpen(true)}
+          />
+          <IOPane
+            input={input}
+            setInput={setInput}
+            lang={lang}
+            result={pipelineResult}
+            analysis={analysis}
+            analysisLoading={analysisLoading}
+            magic={magic}
+            magicLoading={magicLoading}
+            activeTab={activeTab}
+            setActiveTab={setActiveTab}
+            onRunMagic={handleRunMagic}
+            onLoadSample={handleLoadSample}
+            onSwapIO={() => {
+              if (pipelineResult?.output.text) {
+                setInput(pipelineResult.output.text);
+                setSteps([]);
+              }
+            }}
+            onApplyRecipe={handleApplyRecipeList}
+            onAddSuggested={handleAddSuggested}
+          />
+        </main>
+      )}
+
+      {view === 'files' && (
+        <main className="flex-1 overflow-y-auto">
+          <FileStegoView
+            lang={lang}
+            onSendToWorkbench={(txt) => {
+              setInput(txt);
+              setView('workbench');
+              setActiveTab('output');
+            }}
+          />
+        </main>
+      )}
+
+      {view === 'history' && (
+        <main className="flex-1 overflow-y-auto">
+          <ExperimentsView
+            lang={lang}
+            onLoadExperiment={handleLoadExperiment}
+            onLoadRecipe={handleLoadSavedRecipe}
+          />
+        </main>
+      )}
+
+      <StatusBar
+        lang={lang}
+        opsCount={operations.length}
+        pluginCount={pluginCount}
+        elapsedMs={pipelineResult?.elapsed_ms ?? null}
+        isDesktop={isDesktop}
+      />
+
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        operations={operations}
+        lang={lang}
+        onAddOp={handleAddOp}
+        onLoadSample={handleLoadSample}
+        onRunMagic={handleRunMagic}
+        onClearRecipe={() => setSteps([])}
+      />
+
+      {/* Save Experiment Modal */}
+      {saveExpOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <form
+            onSubmit={handleSaveExperiment}
+            className="w-full max-w-md space-y-3 rounded-xl border border-borderstrong bg-surface p-4 shadow-xl"
+          >
+            <h3 className="font-display text-sm font-semibold text-cs-text">{tr.saveExp}</h3>
+            <input
+              type="text"
+              required
+              value={expTitle}
+              onChange={(e) => setExpTitle(e.target.value)}
+              placeholder={tr.expTitlePlaceholder}
+              className="w-full"
+            />
+            <input
+              type="text"
+              value={expTags}
+              onChange={(e) => setExpTags(e.target.value)}
+              placeholder={tr.expTagsPlaceholder}
+              className="w-full"
+            />
+            <textarea
+              rows={3}
+              value={expNotes}
+              onChange={(e) => setExpNotes(e.target.value)}
+              placeholder={tr.expNotesPlaceholder}
+              className="w-full"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setSaveExpOpen(false)}
+                className="rounded border border-borderline bg-elevated px-3 py-1.5 text-xs text-cs-text"
+              >
+                {tr.cancel}
+              </button>
+              <button
+                type="submit"
+                className="rounded bg-cobalt px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-600"
+              >
+                {tr.save}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Save Recipe Modal */}
+      {saveRecOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <form
+            onSubmit={handleSaveRecipe}
+            className="w-full max-w-md space-y-3 rounded-xl border border-borderstrong bg-surface p-4 shadow-xl"
+          >
+            <h3 className="font-display text-sm font-semibold text-cs-text">{tr.saveRecipe}</h3>
+            <input
+              type="text"
+              required
+              value={recName}
+              onChange={(e) => setRecName(e.target.value)}
+              placeholder="Recipe name"
+              className="w-full"
+            />
+            <textarea
+              rows={2}
+              value={recDesc}
+              onChange={(e) => setRecDesc(e.target.value)}
+              placeholder="Short description..."
+              className="w-full"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setSaveRecOpen(false)}
+                className="rounded border border-borderline bg-elevated px-3 py-1.5 text-xs text-cs-text"
+              >
+                {tr.cancel}
+              </button>
+              <button
+                type="submit"
+                className="rounded bg-cobalt px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-600"
+              >
+                {tr.save}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {toast && (
+        <div
+          role="status"
+          className="fixed bottom-9 right-4 z-50 rounded-lg border border-borderstrong bg-elevated px-3.5 py-2 text-xs font-medium text-cs-text shadow-xl"
+        >
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default App;
