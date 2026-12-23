@@ -5,8 +5,8 @@ import {
   Languages,
   Layers,
   Moon,
+  Radar,
   RefreshCw,
-  Sparkles,
   Sun,
 } from 'lucide-react';
 import { t } from '../i18n';
@@ -33,29 +33,23 @@ interface HeaderProps {
 
 function BrandEmblem() {
   return (
-    <svg
-      viewBox="0 0 32 32"
-      className="h-8 w-8 shrink-0"
-      fill="none"
-      aria-hidden="true"
-    >
+    <svg viewBox="0 0 28 28" className="h-7 w-7 shrink-0" fill="none" aria-hidden="true">
       <rect
-        x="1.5"
-        y="1.5"
-        width="29"
-        height="29"
-        rx="7"
+        x="1"
+        y="1"
+        width="26"
+        height="26"
+        rx="6"
         className="fill-elevated stroke-borderstrong"
-        strokeWidth="1.5"
+        strokeWidth="1.25"
       />
-      <circle cx="16" cy="16" r="9.2" stroke="#38BDF8" strokeWidth="1.4" strokeDasharray="3 2" />
+      <circle cx="14" cy="14" r="8" className="stroke-cs-muted" strokeWidth="1.1" strokeOpacity="0.55" />
       <path
-        d="M16 9.5L22.5 16L16 22.5L9.5 16L16 9.5Z"
-        fill="rgba(56,189,248,0.16)"
-        stroke="#38BDF8"
-        strokeWidth="1.5"
+        d="M14 8.2L19.8 14L14 19.8L8.2 14L14 8.2Z"
+        className="stroke-signal"
+        strokeWidth="1.4"
       />
-      <circle cx="16" cy="16" r="2.2" fill="#D99B26" />
+      <circle cx="14" cy="14" r="1.75" className="fill-signal" />
     </svg>
   );
 }
@@ -84,45 +78,56 @@ export function Header({
       <button
         type="button"
         onClick={() => setView(id)}
-        className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold whitespace-nowrap ${
+        aria-current={active ? 'page' : undefined}
+        className={`relative flex items-center gap-1.5 rounded-[5px] px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
           active
-            ? 'bg-cobalt text-white shadow-xs'
-            : 'text-cs-muted hover:text-cs-text hover:bg-hoverbg'
+            ? 'bg-elevated text-cs-text shadow-2xs ring-1 ring-borderstrong/70'
+            : 'text-cs-muted hover:text-cs-text hover:bg-hoverbg/60'
         }`}
       >
-        <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+        <Icon className={`h-3.5 w-3.5 ${active ? 'text-signal' : 'text-cs-dim'}`} aria-hidden="true" />
         <span>{label}</span>
       </button>
     );
   };
 
   return (
-    <header className="sticky top-0 z-30 border-b border-borderline bg-surface/95 backdrop-blur">
+    <header className="sticky top-0 z-30 border-b border-borderline bg-surface/95 backdrop-blur-xs">
+      <a
+        href="#cs-main-workbench"
+        className="sr-only focus:not-sr-only focus:absolute focus:left-3 focus:top-2 focus:z-50 focus:rounded focus:bg-cobalt focus:px-3 focus:py-1 focus:text-xs focus:text-white"
+      >
+        {tr.skipToMain}
+      </a>
+
       <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 lg:px-4">
-        {/* Brand + Segmented Nav */}
+        {/* Brand + Segmented Navigation */}
         <div className="flex min-w-0 flex-wrap items-center gap-2 sm:gap-3">
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2">
             <BrandEmblem />
             <div className="leading-none">
               <div className="flex items-center gap-1.5">
-                <span className="font-display text-base font-bold tracking-tight text-cs-text">
+                <h1
+                  translate="no"
+                  className="font-display text-[15px] font-semibold tracking-tight text-cs-text"
+                >
                   CipherScope
-                </span>
-                {isDesktop && (
-                  <span className="rounded border border-signal/40 bg-signal/10 px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-wider text-signal">
+                </h1>
+                {isDesktop ? (
+                  <span
+                    translate="no"
+                    className="rounded border border-borderstrong bg-elevated px-1.5 py-0.5 font-mono text-[10px] font-medium text-cs-muted"
+                  >
                     Desktop
                   </span>
-                )}
-              </div>
-              <div className="mt-0.5 hidden text-[11px] text-cs-dim sm:block">
-                Cryptanalysis &amp; Forensic Workbench
+                ) : null}
               </div>
             </div>
           </div>
 
           <nav
-            className="flex w-full items-center gap-1 overflow-x-auto rounded-lg border border-borderline bg-canvas/80 p-1 sm:ml-2 sm:w-auto"
-            aria-label="Main navigation"
+            className="flex w-full items-center gap-0.5 overflow-x-auto rounded-md border border-borderline bg-canvas p-0.5 sm:ml-1 sm:w-auto"
+            aria-label="Primary"
           >
             {navBtn('workbench', tr.navWorkbench, Layers)}
             {navBtn('files', tr.navFiles, FolderSearch)}
@@ -137,16 +142,20 @@ export function Header({
             onClick={onOpenPalette}
             className="flex items-center gap-1.5 rounded-md border border-borderline bg-elevated px-2.5 py-1.5 text-xs text-cs-muted hover:border-borderstrong hover:text-cs-text"
           >
-            <Command className="h-3.5 w-3.5 text-signal" aria-hidden="true" />
+            <Command className="h-3.5 w-3.5 text-cs-dim" aria-hidden="true" />
             <span className="hidden md:inline">{tr.quickSearch}</span>
-            <kbd className="rounded border border-borderline bg-canvas px-1 py-0.5 font-mono text-[10px] text-cs-dim">
+            <kbd
+              translate="no"
+              className="rounded border border-borderline bg-canvas px-1 py-0.5 font-mono text-[10px] text-cs-dim"
+            >
               Ctrl+K
             </kbd>
           </button>
 
-          <label className="hidden cursor-pointer items-center gap-1.5 rounded-md border border-borderline bg-elevated px-2.5 py-1.5 text-xs font-medium text-cs-text sm:flex">
+          <label className="hidden cursor-pointer items-center gap-1.5 rounded-md border border-borderline bg-elevated px-2.5 py-1.5 text-xs font-medium text-cs-text hover:border-borderstrong sm:flex">
             <input
               type="checkbox"
+              name="auto_bake"
               checked={autoBake}
               onChange={(e) => setAutoBake(e.target.checked)}
               className="h-3.5 w-3.5 accent-blue-600"
@@ -158,10 +167,13 @@ export function Header({
             type="button"
             onClick={onQuickMagic}
             disabled={isMagicRunning}
-            className="flex items-center gap-1.5 rounded-md border border-amberlp/50 bg-amberlp/15 px-3 py-1.5 text-xs font-semibold text-amberlp hover:bg-amberlp/25 disabled:opacity-50"
+            className="flex items-center gap-1.5 rounded-md border border-borderstrong bg-elevated px-2.5 py-1.5 text-xs font-medium text-cs-text hover:border-signal hover:bg-hoverbg disabled:opacity-50"
           >
-            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{tr.magic}</span>
+            <Radar
+              className={`h-3.5 w-3.5 text-amberlp ${isMagicRunning ? 'animate-spin' : ''}`}
+              aria-hidden="true"
+            />
+            <span>{isMagicRunning ? tr.searching : tr.magic}</span>
           </button>
 
           <button
@@ -172,9 +184,9 @@ export function Header({
             className="flex h-8 w-8 items-center justify-center rounded-md border border-borderline bg-elevated text-cs-muted hover:border-borderstrong hover:text-cs-text"
           >
             {theme === 'dark' ? (
-              <Sun className="h-3.5 w-3.5 text-amberlp" aria-hidden="true" />
+              <Sun className="h-3.5 w-3.5" aria-hidden="true" />
             ) : (
-              <Moon className="h-3.5 w-3.5 text-cobalt" aria-hidden="true" />
+              <Moon className="h-3.5 w-3.5" aria-hidden="true" />
             )}
           </button>
 
@@ -192,10 +204,10 @@ export function Header({
             type="button"
             onClick={toggleLang}
             aria-label="Toggle language"
-            className="flex items-center gap-1 rounded-md border border-borderline bg-elevated px-2.5 py-1.5 text-xs font-semibold text-cs-text hover:border-borderstrong"
+            className="flex items-center gap-1 rounded-md border border-borderline bg-elevated px-2.5 py-1.5 text-xs font-medium text-cs-text hover:border-borderstrong"
           >
-            <Languages className="h-3.5 w-3.5 text-cs-muted" aria-hidden="true" />
-            <span>{lang.toUpperCase()}</span>
+            <Languages className="h-3.5 w-3.5 text-cs-dim" aria-hidden="true" />
+            <span translate="no">{lang.toUpperCase()}</span>
           </button>
         </div>
       </div>

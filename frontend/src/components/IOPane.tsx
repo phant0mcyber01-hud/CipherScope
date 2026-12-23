@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { memo, useDeferredValue, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -8,9 +8,10 @@ import {
   FileUp,
   OctagonAlert,
   Plus,
-  Sparkles,
+  Radar,
   Trash2,
 } from 'lucide-react';
+import { useTelemetryWorker } from '../hooks/useTelemetryWorker';
 import { t } from '../i18n';
 import { SAMPLE_PRESETS, type SamplePreset } from '../samples';
 import type { AnalyzeResult, Lang, MagicResult, PipelineResult } from '../types';
@@ -24,6 +25,8 @@ interface IOPaneProps {
   setInput: (val: string) => void;
   lang: Lang;
   result: PipelineResult | null;
+  isRunning: boolean;
+  sweepKey: number;
   analysis: AnalyzeResult | null;
   analysisLoading: boolean;
   magic: MagicResult | null;
@@ -37,9 +40,10 @@ interface IOPaneProps {
   onAddSuggested: (opId: string, params: Record<string, string | number | boolean>) => void;
 }
 
-function StructuredHexInspector({ hexStr }: { hexStr: string }) {
+const StructuredHexInspector = memo(function StructuredHexInspector({ hexStr }: { hexStr: string }) {
+  const deferredHex = useDeferredValue(hexStr);
   const rows = useMemo(() => {
-    const tokens = hexStr.trim().split(/\s+/).filter(Boolean);
+    const tokens = deferredHex.trim().split(/\s+/).filter(Boolean);
     const out: { offset: string; bytes: string[]; ascii: string }[] = [];
     for (let i = 0; i < tokens.length; i += 16) {
       const slice = tokens.slice(i, i + 16);
@@ -52,27 +56,31 @@ function StructuredHexInspector({ hexStr }: { hexStr: string }) {
       out.push({ offset: i.toString(16).padStart(8, '0'), bytes: slice, ascii });
     }
     return out;
-  }, [hexStr]);
+  }, [deferredHex]);
 
   if (rows.length === 0) {
-    return <div className="p-4 font-mono text-xs text-cs-dim">00000000  (empty stream)</div>;
+    return (
+      <div translate="no" className="p-4 font-mono text-xs text-cs-dim">
+        00000000  (empty stream)
+      </div>
+    );
   }
 
   return (
-    <div className="overflow-x-auto p-3 font-mono text-xs leading-relaxed">
+    <div translate="no" className="overflow-x-auto p-3 font-mono text-xs leading-relaxed">
       <table className="w-full border-collapse">
         <thead>
-          <tr className="border-b border-borderline text-left text-[10px] uppercase tracking-wider text-cs-dim">
-            <th className="py-1 pr-4">Offset</th>
-            <th className="py-1 pr-4">00 01 02 03 04 05 06 07  08 09 0A 0B 0C 0D 0E 0F</th>
-            <th className="py-1">ASCII</th>
+          <tr className="border-b border-borderline text-left text-[10px] tracking-wider text-cs-dim">
+            <th className="py-1 pr-4 font-medium">Offset</th>
+            <th className="py-1 pr-4 font-medium">00 01 02 03 04 05 06 07  08 09 0A 0B 0C 0D 0E 0F</th>
+            <th className="py-1 font-medium">ASCII</th>
           </tr>
         </thead>
         <tbody>
           {rows.map((row) => (
-            <tr key={row.offset} className="hover:bg-elevated/50">
-              <td className="py-0.5 pr-4 tabular-nums text-cs-dim select-none">{row.offset}</td>
-              <td className="py-0.5 pr-4 whitespace-nowrap">
+            <tr key={row.offset} className="hover:bg-elevated/45">
+              <td className="select-none py-0.5 pr-4 tabular-nums text-cs-dim">{row.offset}</td>
+              <td className="whitespace-nowrap py-0.5 pr-4">
                 {Array.from({ length: 16 }).map((_, idx) => {
                   const b = row.bytes[idx];
                   if (!b) {
@@ -99,7 +107,7 @@ function StructuredHexInspector({ hexStr }: { hexStr: string }) {
                   );
                 })}
               </td>
-              <td className="cipher-mono py-0.5 tracking-widest text-tealok whitespace-pre">
+              <td className="cipher-mono whitespace-pre py-0.5 tracking-widest text-tealok">
                 {row.ascii}
               </td>
             </tr>
@@ -108,13 +116,15 @@ function StructuredHexInspector({ hexStr }: { hexStr: string }) {
       </table>
     </div>
   );
-}
+});
 
 export function IOPane({
   input,
   setInput,
   lang,
   result,
+  isRunning,
+  sweepKey,
   analysis,
   analysisLoading,
   magic,
@@ -132,17 +142,21 @@ export function IOPane({
   const [runePadOpen, setRunePadOpen] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
+  // Off-thread TypeScript Web Worker telemetry (zero main-thread lag)
+  const liveTelemetry = useTelemetryWorker(input);
+
   const outputText = result?.output.text ?? '';
   const outputHex = result?.output.hex ?? '';
-  const inputBytes = useMemo(() => new TextEncoder().encode(input).length, [input]);
   const topDetection = analysis?.detections?.[0] ?? null;
+
+  const liveIc = liveTelemetry.icRu > liveTelemetry.icEn ? liveTelemetry.icRu : liveTelemetry.icEn;
 
   const handleCopy = async () => {
     const target = activeTab === 'hex' ? outputHex : outputText;
     if (!target) return;
     await navigator.clipboard.writeText(target);
     setCopied(true);
-    setTimeout(() => setCopied(false), 1400);
+    window.setTimeout(() => setCopied(false), 1400);
   };
 
   const handleLoadTextFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -159,18 +173,18 @@ export function IOPane({
       <button
         type="button"
         onClick={() => setActiveTab(id)}
-        className={`flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-semibold whitespace-nowrap ${
+        className={`relative flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium whitespace-nowrap ${
           active
             ? 'border-signal text-cs-text'
             : 'border-transparent text-cs-muted hover:text-cs-text'
         }`}
       >
         <span>{label}</span>
-        {badge !== undefined && badge !== '' && badge !== 0 && (
-          <span className="tabular-nums rounded-full bg-elevated px-1.5 py-0.5 font-mono text-[10px] text-cs-text">
+        {badge !== undefined && badge !== '' && badge !== 0 ? (
+          <span className="tabular-nums rounded bg-elevated px-1.5 py-0.5 font-mono text-[10px] text-cs-muted">
             {badge}
           </span>
-        )}
+        ) : null}
       </button>
     );
   };
@@ -181,27 +195,31 @@ export function IOPane({
       <div className="flex min-h-0 flex-col border-b border-borderline lg:h-[43%]">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-borderline bg-surface px-3 py-2">
           <div className="flex items-center gap-2">
-            <h2 className="font-display text-xs font-semibold tracking-wide text-cs-text">{tr.input}</h2>
+            <h2 className="font-display text-xs font-semibold tracking-tight text-cs-text">{tr.input}</h2>
             <span className="tabular-nums rounded border border-borderline bg-elevated px-1.5 py-0.5 font-mono text-[10px] text-cs-muted">
-              {input.length} {tr.chars} · {inputBytes} {tr.bytes}
+              {liveTelemetry.charLength} {tr.chars} · {liveTelemetry.byteLength} {tr.bytes}
             </span>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
+              aria-expanded={runePadOpen}
               onClick={() => setRunePadOpen((v) => !v)}
               className={`flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium ${
                 runePadOpen
-                  ? 'border-amberlp bg-amberlp/20 text-amberlp'
-                  : 'border-borderline bg-elevated text-cs-muted hover:text-cs-text'
+                  ? 'border-amberlp bg-elevated text-amberlp'
+                  : 'border-borderline bg-elevated text-cs-muted hover:border-borderstrong hover:text-cs-text'
               }`}
             >
-              <span className="font-mono">ᚠ</span>
+              <span translate="no" className="font-mono">
+                ᚠ
+              </span>
               <span>{tr.runePad}</span>
             </button>
 
             <select
+              name="sample_preset"
               aria-label={tr.samples}
               defaultValue=""
               onChange={(e) => {
@@ -209,9 +227,9 @@ export function IOPane({
                 if (s) onLoadSample(s);
                 e.target.value = '';
               }}
-              className="py-1 px-2 text-xs"
+              className="px-2 py-1 text-xs"
             >
-              <option value="">{tr.samples}...</option>
+              <option value="">{tr.samples}…</option>
               {SAMPLE_PRESETS.map((s) => (
                 <option key={s.id} value={s.id}>
                   {lang === 'ru' ? s.label_ru : s.label}
@@ -224,7 +242,7 @@ export function IOPane({
               onClick={() => fileRef.current?.click()}
               className="flex items-center gap-1 rounded-md border border-borderline bg-elevated px-2 py-1 text-xs text-cs-text hover:border-borderstrong"
             >
-              <FileUp className="h-3.5 w-3.5 text-cs-muted" aria-hidden="true" />
+              <FileUp className="h-3.5 w-3.5 text-cs-dim" aria-hidden="true" />
               <span className="hidden sm:inline">{tr.loadFile}</span>
             </button>
             <input ref={fileRef} type="file" className="hidden" onChange={handleLoadTextFile} />
@@ -232,7 +250,7 @@ export function IOPane({
             <button
               type="button"
               onClick={() => setInput('')}
-              aria-label={tr.clear}
+              aria-label="Clear input"
               className="flex h-7 w-7 items-center justify-center rounded-md border border-borderline bg-elevated text-cs-muted hover:border-rose-500/40 hover:text-rose-400"
             >
               <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -240,41 +258,47 @@ export function IOPane({
           </div>
         </div>
 
-        {runePadOpen && (
+        {runePadOpen ? (
           <RunePad
             lang={lang}
             onInsert={(ch) => setInput(input + ch)}
             onClose={() => setRunePadOpen(false)}
           />
-        )}
+        ) : null}
 
         <textarea
+          name="cipher_input"
+          aria-label={tr.input}
+          autoComplete="off"
+          spellCheck={false}
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          spellCheck={false}
-          placeholder="Paste ciphertext, Base64, Hex, Morse, or Liber Primus runes (ᚠᚢᚦᚩᚱ)..."
-          className="cipher-mono min-h-[120px] flex-1 resize-none rounded-none border-0 bg-canvas p-3 font-mono text-sm leading-relaxed text-cs-text placeholder:text-cs-dim focus-visible:outline-none"
+          placeholder="Paste ciphertext, Base64, Hex, Morse, or Liber Primus runes (ᚠᚢᚦᚩᚱ)…"
+          className="cipher-mono min-h-[120px] flex-1 resize-none rounded-none border-0 bg-canvas p-3 font-mono text-sm leading-relaxed text-cs-text placeholder:text-cs-dim focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-signal"
         />
 
-        {/* Live Telemetry Divider Strip */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-borderline bg-surface/80 px-3 py-1 text-[11px] text-cs-muted">
-          <div className="flex flex-wrap items-center gap-3 font-mono tabular-nums">
+        {/* Instant Web Worker Telemetry Strip */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-borderline bg-surface/90 px-3 py-1 text-[11px] text-cs-muted">
+          <div translate="no" className="flex flex-wrap items-center gap-3 font-mono tabular-nums">
             <span className="flex items-center gap-1">
               <Activity className="h-3 w-3 text-signal" aria-hidden="true" />
-              <span>H={analysis ? analysis.stats.entropy_bytes.toFixed(2) : '0.00'} b/B</span>
+              <span>H={liveTelemetry.entropy.toFixed(2)} b/B</span>
             </span>
-            <span>
-              IC={analysis ? (analysis.stats.language === 'RU' ? analysis.stats.ic_ru : analysis.stats.ic_en).toFixed(4) : '0.0000'}
+            <span>IC={liveIc.toFixed(4)}</span>
+            <span className="text-cs-dim">
+              ASCII {Math.round(liveTelemetry.printableRatio * 100)}%
             </span>
           </div>
 
-          {topDetection && (
+          {topDetection ? (
             <div className="flex items-center gap-1.5">
-              <span className="truncate text-cs-text font-medium">
+              <span className="truncate font-medium text-cs-text">
                 {lang === 'ru' ? topDetection.label_ru : topDetection.label}{' '}
-                <span className="font-mono text-tealok">({Math.round(topDetection.confidence * 100)}%)</span>
+                <span className="font-mono tabular-nums text-cs-muted">
+                  ({Math.round(topDetection.confidence * 100)}%)
+                </span>
               </span>
-              {topDetection.suggested_operation && (
+              {topDetection.suggested_operation ? (
                 <button
                   type="button"
                   onClick={() =>
@@ -283,19 +307,28 @@ export function IOPane({
                       topDetection.suggested_operation!.params
                     )
                   }
-                  className="flex items-center gap-0.5 rounded bg-cobalt/20 border border-cobalt/40 px-1.5 py-0.5 text-[10px] font-semibold text-signal hover:bg-cobalt hover:text-white"
+                  className="flex items-center gap-0.5 rounded border border-borderstrong bg-elevated px-1.5 py-0.5 text-[10px] font-medium text-cs-text hover:border-signal"
                 >
-                  <Plus className="h-2.5 w-2.5" aria-hidden="true" />
+                  <Plus className="h-2.5 w-2.5 text-signal" aria-hidden="true" />
                   <span>{tr.addSuggested}</span>
                 </button>
-              )}
+              ) : null}
             </div>
-          )}
+          ) : null}
         </div>
       </div>
 
       {/* OUTPUT STREAM */}
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:h-[57%]">
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden lg:h-[57%]">
+        {/* Compositor-only 1px execution progress sweep */}
+        {sweepKey > 0 ? (
+          <div
+            key={sweepKey}
+            aria-hidden="true"
+            className="cs-progress-sweep pointer-events-none absolute inset-x-0 top-0 z-10 h-[1.5px] bg-signal"
+          />
+        ) : null}
+
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-borderline bg-surface px-2">
           <div className="flex items-center overflow-x-auto">
             {tabBtn('output', tr.tabOutput)}
@@ -306,11 +339,14 @@ export function IOPane({
           </div>
 
           <div className="flex items-center gap-1.5 py-1 pr-1">
-            {result && (
-              <span className="tabular-nums rounded border border-borderline bg-elevated px-1.5 py-0.5 font-mono text-[10px] text-cs-muted">
-                {result.output.byte_length} {tr.bytes} · {result.elapsed_ms.toFixed(1)} ms
+            {result ? (
+              <span
+                translate="no"
+                className="tabular-nums rounded border border-borderline bg-elevated px-1.5 py-0.5 font-mono text-[10px] text-cs-muted"
+              >
+                {result.output.byte_length} {tr.bytes} · {isRunning ? '…' : `${result.elapsed_ms.toFixed(1)} ms`}
               </span>
-            )}
+            ) : null}
             <button
               type="button"
               onClick={onSwapIO}
@@ -318,7 +354,7 @@ export function IOPane({
               title={tr.swapIO}
               className="flex items-center gap-1 rounded-md border border-borderline bg-elevated px-2 py-1 text-[11px] font-medium text-cs-text hover:border-borderstrong disabled:opacity-35"
             >
-              <ArrowUpDown className="h-3 w-3 text-cs-muted" aria-hidden="true" />
+              <ArrowUpDown className="h-3 w-3 text-cs-dim" aria-hidden="true" />
               <span className="hidden sm:inline">{tr.swapIO}</span>
             </button>
             <button
@@ -330,7 +366,7 @@ export function IOPane({
               {copied ? (
                 <Check className="h-3 w-3 text-tealok" aria-hidden="true" />
               ) : (
-                <Copy className="h-3 w-3 text-cs-muted" aria-hidden="true" />
+                <Copy className="h-3 w-3 text-cs-dim" aria-hidden="true" />
               )}
               <span>{copied ? tr.copied : tr.copy}</span>
             </button>
@@ -338,52 +374,57 @@ export function IOPane({
         </div>
 
         {/* Status banners */}
-        {result?.errors && result.errors.length > 0 && (
-          <div className="flex items-center gap-2 border-b border-rose-500/30 bg-rose-500/12 px-3 py-1.5 text-xs text-rose-400">
+        {result?.errors && result.errors.length > 0 ? (
+          <div className="flex items-center gap-2 border-b border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-400">
             <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>
               Step {result.errors[0].index + 1} ({result.errors[0].op_id}): {result.errors[0].message}
             </span>
           </div>
-        )}
-        {result?.stopped_at_breakpoint !== null && result?.stopped_at_breakpoint !== undefined && (
-          <div className="flex items-center gap-2 border-b border-amberlp/40 bg-amberlp/12 px-3 py-1.5 text-xs text-amberlp">
+        ) : null}
+        {result?.stopped_at_breakpoint !== null && result?.stopped_at_breakpoint !== undefined ? (
+          <div className="flex items-center gap-2 border-b border-amberlp/40 bg-amberlp/10 px-3 py-1.5 text-xs text-amberlp">
             <OctagonAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>
               {tr.breakpointHit}: #{result.stopped_at_breakpoint + 1}
             </span>
           </div>
-        )}
+        ) : null}
 
         <div className="flex-1 overflow-y-auto bg-canvas">
-          {activeTab === 'output' && (
+          {activeTab === 'output' ? (
             <div className="flex h-full flex-col">
-              {result?.output.is_binary && (
+              {result?.output.is_binary ? (
                 <div className="border-b border-amberlp/30 bg-amberlp/10 px-3 py-1 text-[11px] text-amberlp">
                   {tr.binaryNotice}
                 </div>
-              )}
+              ) : null}
               <textarea
                 readOnly
+                name="cipher_output"
+                aria-label={tr.output}
                 value={outputText}
                 spellCheck={false}
-                placeholder="Result stream..."
-                className="cipher-mono min-h-[140px] flex-1 resize-none rounded-none border-0 bg-canvas p-3 font-mono text-sm leading-relaxed text-cs-text placeholder:text-cs-dim focus-visible:outline-none"
+                placeholder="Output stream…"
+                className="cipher-mono min-h-[140px] flex-1 resize-none rounded-none border-0 bg-canvas p-3 font-mono text-sm leading-relaxed text-cs-text placeholder:text-cs-dim focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-signal"
               />
             </div>
-          )}
+          ) : null}
 
-          {activeTab === 'hex' && <StructuredHexInspector hexStr={outputHex} />}
+          {activeTab === 'hex' ? <StructuredHexInspector hexStr={outputHex} /> : null}
 
-          {activeTab === 'steps' && (
+          {activeTab === 'steps' ? (
             <div className="space-y-2 p-3">
-              {(!result || result.steps.length === 0) && (
+              {!result || result.steps.length === 0 ? (
                 <div className="text-xs text-cs-dim">No pipeline steps executed yet.</div>
-              )}
+              ) : null}
               {result?.steps.map((st) => (
-                <div key={st.index} className="rounded-lg border border-borderline bg-surface p-2.5 text-xs">
+                <div
+                  key={st.index}
+                  className="cs-anim-step rounded-md border border-borderline bg-surface p-2.5 text-xs"
+                >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-cs-text">
+                    <span className="font-medium text-cs-text">
                       #{st.index + 1} {st.name}
                     </span>
                     <div className="flex items-center gap-2 font-mono text-[11px] tabular-nums">
@@ -398,8 +439,8 @@ export function IOPane({
                       >
                         {st.status}
                       </span>
-                      <span className="text-cs-muted">{st.byte_length} B</span>
-                      <span className="text-cs-muted">{st.elapsed_ms.toFixed(2)} ms</span>
+                      <span className="text-cs-muted">{st.byte_length} B</span>
+                      <span className="text-cs-muted">{st.elapsed_ms.toFixed(2)} ms</span>
                     </div>
                   </div>
                   {st.error ? (
@@ -412,53 +453,59 @@ export function IOPane({
                 </div>
               ))}
             </div>
-          )}
+          ) : null}
 
-          {activeTab === 'analysis' && (
+          {activeTab === 'analysis' ? (
             <AnalysisDrawer
               data={analysis}
               loading={analysisLoading}
               lang={lang}
               onAddSuggested={onAddSuggested}
             />
-          )}
+          ) : null}
 
-          {activeTab === 'magic' && (
+          {activeTab === 'magic' ? (
             <div className="space-y-2.5 p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <button
                   type="button"
                   onClick={onRunMagic}
                   disabled={magicLoading || !input.trim()}
-                  className="flex items-center gap-1.5 rounded-md border border-amberlp/50 bg-amberlp/15 px-3 py-1.5 text-xs font-semibold text-amberlp hover:bg-amberlp/25 disabled:opacity-50"
+                  className="flex items-center gap-1.5 rounded-md border border-borderstrong bg-elevated px-3 py-1.5 text-xs font-medium text-cs-text hover:border-signal disabled:opacity-50"
                 >
-                  <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{magicLoading ? 'Searching...' : tr.runMagic}</span>
+                  <Radar
+                    className={`h-3.5 w-3.5 text-amberlp ${magicLoading ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
+                  <span>{magicLoading ? tr.searching : tr.runMagic}</span>
                 </button>
-                {magic && (
+                {magic ? (
                   <span className="tabular-nums font-mono text-[11px] text-cs-muted">
-                    {magic.total_candidates} {tr.candidates} · {magic.elapsed_ms.toFixed(0)} ms
+                    {magic.total_candidates} {tr.candidates} · {magic.elapsed_ms.toFixed(0)} ms
                     {magic.timed_out ? ' (time limit)' : ''}
                   </span>
-                )}
+                ) : null}
               </div>
 
-              {!magic && !magicLoading && <p className="text-xs text-cs-dim">{tr.magicEmpty}</p>}
+              {!magic && !magicLoading ? <p className="text-xs text-cs-dim">{tr.magicEmpty}</p> : null}
 
               {magic?.results.map((cand, idx) => (
-                <div key={idx} className="rounded-lg border border-borderline bg-surface p-2.5 text-xs">
+                <div
+                  key={idx}
+                  className="cs-anim-step rounded-md border border-borderline bg-surface p-2.5 text-xs"
+                >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-semibold text-cs-text">
+                    <span className="font-medium text-cs-text">
                       {idx + 1}. {lang === 'ru' ? cand.description_ru : cand.description}
                     </span>
                     <div className="flex items-center gap-2">
-                      <span className="tabular-nums rounded border border-amberlp/30 bg-amberlp/12 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-amberlp">
+                      <span className="tabular-nums rounded border border-borderline bg-elevated px-1.5 py-0.5 font-mono text-[11px] text-cs-muted">
                         {Math.round(cand.confidence * 100)}% · {cand.language}
                       </span>
                       <button
                         type="button"
                         onClick={() => onApplyRecipe(cand.recipe)}
-                        className="rounded bg-cobalt px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-blue-600"
+                        className="rounded bg-cobalt px-2.5 py-1 text-[11px] font-medium text-white hover:bg-blue-600"
                       >
                         {tr.loadRecipe}
                       </button>
@@ -470,7 +517,7 @@ export function IOPane({
                 </div>
               ))}
             </div>
-          )}
+          ) : null}
         </div>
       </div>
     </div>

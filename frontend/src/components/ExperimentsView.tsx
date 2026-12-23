@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ArrowUpRight, Bookmark, Edit3, Search, Trash2 } from 'lucide-react';
 import { api } from '../api';
 import { t } from '../i18n';
@@ -17,6 +17,20 @@ export function ExperimentsView({ lang, onLoadExperiment, onLoadRecipe }: Experi
   const [search, setSearch] = useState('');
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editNotes, setEditNotes] = useState('');
+
+  const dateFmt = useMemo(
+    () =>
+      new Intl.DateTimeFormat(lang === 'ru' ? 'ru-RU' : 'en-US', {
+        dateStyle: 'medium',
+        timeStyle: 'short',
+      }),
+    [lang]
+  );
+
+  const formatTimestamp = (iso: string) => {
+    const d = new Date(iso);
+    return Number.isNaN(d.getTime()) ? iso : dateFmt.format(d);
+  };
 
   const loadAll = async (q = search) => {
     const [expRes, recRes] = await Promise.all([api.listExperiments(q), api.listRecipes()]);
@@ -57,47 +71,51 @@ export function ExperimentsView({ lang, onLoadExperiment, onLoadRecipe }: Experi
           <h2 className="font-display text-sm font-semibold text-cs-text">{tr.historyTitle}</h2>
           <div className="relative w-full sm:w-64">
             <Search
-              className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-cs-dim"
+              className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-cs-dim"
               aria-hidden="true"
             />
             <input
               type="search"
+              name="history_search"
+              autoComplete="off"
+              aria-label={tr.searchHistory}
               value={search}
               onChange={(e) => handleSearch(e.target.value)}
               placeholder={tr.searchHistory}
-              className="w-full py-1.5 pl-9 pr-3 text-xs"
+              className="w-full py-1.5 pl-8 pr-3 text-xs"
             />
           </div>
         </div>
 
         {experiments.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-borderline bg-surface/60 px-4 py-10 text-center text-xs text-cs-dim">
+          <div className="rounded-lg border border-dashed border-borderline bg-surface/60 px-4 py-10 text-center text-xs text-cs-dim">
             {tr.noExperiments}
           </div>
         ) : (
           <div className="space-y-2.5">
             {experiments.map((exp) => (
-              <div key={exp.id} className="rounded-lg border border-borderline bg-surface p-3 text-xs">
+              <div
+                key={exp.id}
+                className="cs-anim-step rounded-md border border-borderline bg-surface p-3 text-xs"
+              >
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
-                    <div className="font-semibold text-cs-text">{exp.title}</div>
+                    <div className="font-medium text-cs-text">{exp.title}</div>
                     <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-cs-muted">
-                      <span className="font-mono tabular-nums">
-                        {exp.created_at.replace('T', ' ').replace('+00:00', ' UTC')}
-                      </span>
-                      <span>{exp.recipe.length} steps</span>
-                      {exp.tags && (
+                      <span className="font-mono tabular-nums">{formatTimestamp(exp.created_at)}</span>
+                      <span className="tabular-nums">{exp.recipe.length} steps</span>
+                      {exp.tags ? (
                         <span className="rounded border border-borderline bg-elevated px-1.5 py-0.5 text-cs-text">
                           {exp.tags}
                         </span>
-                      )}
+                      ) : null}
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() => onLoadExperiment(exp)}
-                      className="flex items-center gap-1 rounded bg-cobalt px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-blue-600"
+                      className="flex items-center gap-1 rounded bg-cobalt px-2.5 py-1 text-[11px] font-medium text-white hover:bg-blue-600"
                     >
                       <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>{tr.loadInWorkbench}</span>
@@ -124,16 +142,18 @@ export function ExperimentsView({ lang, onLoadExperiment, onLoadRecipe }: Experi
                   </div>
                 </div>
 
-                {exp.output_preview && (
+                {exp.output_preview ? (
                   <pre className="cipher-mono mt-2 max-h-20 overflow-auto rounded border border-borderline/60 bg-canvas p-2 font-mono text-[11px] text-cs-text whitespace-pre-wrap break-all">
                     {exp.output_preview}
                   </pre>
-                )}
+                ) : null}
 
                 {editingId === exp.id ? (
                   <div className="mt-2 space-y-2">
                     <textarea
                       rows={2}
+                      name="experiment_notes"
+                      aria-label={tr.notes}
                       value={editNotes}
                       onChange={(e) => setEditNotes(e.target.value)}
                       className="w-full text-xs"
@@ -142,7 +162,7 @@ export function ExperimentsView({ lang, onLoadExperiment, onLoadRecipe }: Experi
                       <button
                         type="button"
                         onClick={() => handleSaveNotes(exp.id)}
-                        className="rounded bg-cobalt px-2.5 py-1 text-xs font-semibold text-white"
+                        className="rounded bg-cobalt px-2.5 py-1 text-xs font-medium text-white"
                       >
                         {tr.save}
                       </button>
@@ -155,9 +175,9 @@ export function ExperimentsView({ lang, onLoadExperiment, onLoadRecipe }: Experi
                       </button>
                     </div>
                   </div>
-                ) : (
-                  exp.notes && <p className="mt-2 text-[11px] text-cs-muted">{exp.notes}</p>
-                )}
+                ) : exp.notes ? (
+                  <p className="mt-2 text-[11px] text-cs-muted">{exp.notes}</p>
+                ) : null}
               </div>
             ))}
           </div>
@@ -167,25 +187,28 @@ export function ExperimentsView({ lang, onLoadExperiment, onLoadRecipe }: Experi
       {/* Saved Recipes */}
       <section className="space-y-3">
         <h2 className="flex items-center gap-1.5 font-display text-sm font-semibold text-cs-text">
-          <Bookmark className="h-4 w-4 text-amberlp" aria-hidden="true" />
+          <Bookmark className="h-4 w-4 text-cs-muted" aria-hidden="true" />
           <span>{tr.savedRecipesTitle}</span>
         </h2>
 
         {recipes.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-borderline bg-surface/60 px-4 py-10 text-center text-xs text-cs-dim">
+          <div className="rounded-lg border border-dashed border-borderline bg-surface/60 px-4 py-10 text-center text-xs text-cs-dim">
             {tr.noRecipes}
           </div>
         ) : (
           <div className="space-y-2">
             {recipes.map((rec) => (
-              <div key={rec.id} className="rounded-lg border border-borderline bg-surface p-3 text-xs">
+              <div
+                key={rec.id}
+                className="cs-anim-step rounded-md border border-borderline bg-surface p-3 text-xs"
+              >
                 <div className="flex items-center justify-between gap-2">
-                  <div className="font-semibold text-cs-text">{rec.name}</div>
+                  <div className="font-medium text-cs-text">{rec.name}</div>
                   <div className="flex items-center gap-1">
                     <button
                       type="button"
                       onClick={() => onLoadRecipe(rec)}
-                      className="rounded bg-cobalt px-2 py-1 text-[11px] font-semibold text-white hover:bg-blue-600"
+                      className="rounded bg-cobalt px-2 py-1 text-[11px] font-medium text-white hover:bg-blue-600"
                     >
                       {tr.loadRecipe}
                     </button>
@@ -199,11 +222,12 @@ export function ExperimentsView({ lang, onLoadExperiment, onLoadRecipe }: Experi
                     </button>
                   </div>
                 </div>
-                {rec.description && <p className="mt-1 text-[11px] text-cs-muted">{rec.description}</p>}
+                {rec.description ? <p className="mt-1 text-[11px] text-cs-muted">{rec.description}</p> : null}
                 <div className="mt-1.5 flex flex-wrap gap-1">
                   {rec.recipe.map((s, idx) => (
                     <span
                       key={idx}
+                      translate="no"
                       className="rounded border border-borderline bg-canvas px-1.5 py-0.5 font-mono text-[10px] text-cs-muted"
                     >
                       {s.op_id}

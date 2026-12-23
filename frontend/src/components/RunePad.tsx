@@ -8,7 +8,7 @@ const GEMATRIA_RUNES = [
   { r: 'ᚦ', l: 'TH', p: 5 },
   { r: 'ᚩ', l: 'O', p: 7 },
   { r: 'ᚱ', l: 'R', p: 11 },
-  { r: 'ᚳ', l: 'C/K', p: 13 },
+  { r: 'ᚳ', l: 'C', p: 13 },
   { r: 'ᚷ', l: 'G', p: 17 },
   { r: 'ᚹ', l: 'W', p: 19 },
   { r: 'ᚻ', l: 'H', p: 23 },
@@ -18,7 +18,7 @@ const GEMATRIA_RUNES = [
   { r: 'ᛇ', l: 'EO', p: 41 },
   { r: 'ᛈ', l: 'P', p: 43 },
   { r: 'ᛉ', l: 'X', p: 47 },
-  { r: 'ᛋ', l: 'S/Z', p: 53 },
+  { r: 'ᛋ', l: 'S', p: 53 },
   { r: 'ᛏ', l: 'T', p: 59 },
   { r: 'ᛒ', l: 'B', p: 61 },
   { r: 'ᛖ', l: 'E', p: 67 },
@@ -44,16 +44,18 @@ export function RunePad({ lang, onInsert, onClose }: RunePadProps) {
   const tr = t(lang);
 
   return (
-    <div className="border-b border-amberlp/30 bg-surface/95 px-3 py-2">
+    <div className="cs-anim-drawer border-b border-borderline bg-surface px-3 py-2">
       <div className="mb-1.5 flex items-center justify-between">
-        <span className="text-[11px] font-semibold text-amberlp">{tr.runePadTitle}</span>
+        <span translate="no" className="text-[11px] font-medium text-cs-muted">
+          {tr.runePadTitle}
+        </span>
         <div className="flex items-center gap-1.5">
           <button
             type="button"
             onClick={() => onInsert('•')}
-            className="rounded border border-borderline bg-elevated px-2 py-0.5 font-mono text-[11px] text-cs-text hover:border-amberlp/60"
+            className="rounded border border-borderline bg-elevated px-2 py-0.5 font-mono text-[11px] text-cs-text hover:border-borderstrong"
           >
-            • word sep
+            • sep
           </button>
           <button
             type="button"
@@ -71,12 +73,14 @@ export function RunePad({ lang, onInsert, onClose }: RunePadProps) {
           <button
             key={item.r}
             type="button"
+            translate="no"
             onClick={() => onInsert(item.r)}
             title={`${item.r} = ${item.l} (prime ${item.p})`}
+            aria-label={`Insert rune ${item.l}, prime ${item.p}`}
             className="flex flex-col items-center justify-center rounded border border-borderline bg-canvas px-1 py-1 hover:border-amberlp hover:bg-elevated"
           >
             <span className="font-mono text-sm leading-none text-cs-text">{item.r}</span>
-            <span className="mt-0.5 font-mono text-[9px] leading-none text-cs-muted">
+            <span className="mt-0.5 font-mono text-[9px] leading-none tabular-nums text-cs-dim">
               {item.l}·{item.p}
             </span>
           </button>

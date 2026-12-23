@@ -64,6 +64,7 @@ export function App() {
 
   const [pipelineResult, setPipelineResult] = useState<PipelineResult | null>(null);
   const [isRunning, setIsRunning] = useState(false);
+  const [sweepKey, setSweepKey] = useState(0);
 
   const [analysis, setAnalysis] = useState<AnalyzeResult | null>(null);
   const [analysisLoading, setAnalysisLoading] = useState(false);
@@ -73,6 +74,7 @@ export function App() {
 
   const [activeTab, setActiveTab] = useState<OutputTab>('output');
   const [toast, setToast] = useState<string | null>(null);
+  const [undoSteps, setUndoSteps] = useState<RecipeStep[] | null>(null);
 
   // Save modals
   const [saveExpOpen, setSaveExpOpen] = useState(false);
@@ -88,6 +90,8 @@ export function App() {
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
+    const meta = document.getElementById('cs-theme-meta');
+    if (meta) meta.setAttribute('content', theme === 'dark' ? '#0b0e13' : '#f4f6f9');
     try {
       localStorage.setItem('cipherscope_theme', theme);
     } catch {
@@ -95,9 +99,18 @@ export function App() {
     }
   }, [theme]);
 
-  const showToast = useCallback((msg: string) => {
+  const showToast = useCallback((msg: string, keepUndo = false) => {
+    if (!keepUndo) setUndoSteps(null);
     setToast(msg);
-    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 2400);
+    window.setTimeout(() => {
+      setToast((cur) => {
+        if (cur === msg) {
+          setUndoSteps(null);
+          return null;
+        }
+        return cur;
+      });
+    }, 3600);
   }, []);
 
   const opMap = useMemo(() => {
@@ -122,6 +135,7 @@ export function App() {
       try {
         const res = await api.runPipeline(curInput, curSteps);
         setPipelineResult(res);
+        setSweepKey((k) => k + 1);
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Pipeline error');
       } finally {
@@ -153,7 +167,7 @@ export function App() {
     if (bakeTimer.current) window.clearTimeout(bakeTimer.current);
     bakeTimer.current = window.setTimeout(() => {
       executePipeline(input, steps);
-    }, 180);
+    }, 170);
     return () => {
       if (bakeTimer.current) window.clearTimeout(bakeTimer.current);
     };
@@ -183,7 +197,7 @@ export function App() {
     };
   }, [input]);
 
-  const handleAddOp = (op: OperationSpec) => {
+  const handleAddOp = useCallback((op: OperationSpec) => {
     const defaults: Record<string, string | number | boolean> = {};
     for (const p of op.params) defaults[p.name] = p.default;
     setSteps((prev) => [
@@ -191,24 +205,50 @@ export function App() {
       { uid: makeUid(), op_id: op.id, params: defaults, enabled: true, breakpoint: false },
     ]);
     setView('workbench');
+  }, []);
+
+  const handleClearRecipe = useCallback(() => {
+    setSteps((prev) => {
+      if (prev.length > 0) {
+        setUndoSteps(prev);
+        showToast(tr.clearedToast, true);
+      }
+      return [];
+    });
+  }, [showToast, tr.clearedToast]);
+
+  const handleUndoClear = () => {
+    if (undoSteps) {
+      setSteps(undoSteps);
+      setUndoSteps(null);
+      setToast(null);
+    }
   };
 
-  const handleAddSuggested = (opId: string, params: Record<string, string | number | boolean>) => {
-    const op = opMap.get(opId);
-    const merged: Record<string, string | number | boolean> = {};
-    if (op) {
-      for (const p of op.params) merged[p.name] = p.default;
-    }
-    Object.assign(merged, params);
-    setSteps((prev) => [
-      ...prev,
-      { uid: makeUid(), op_id: opId, params: merged, enabled: true, breakpoint: false },
-    ]);
-    setActiveTab('output');
-  };
+  const handleAddSuggested = useCallback(
+    (opId: string, params: Record<string, string | number | boolean>) => {
+      const op = opMap.get(opId);
+      const merged: Record<string, string | number | boolean> = {};
+      if (op) {
+        for (const p of op.params) merged[p.name] = p.default;
+      }
+      Object.assign(merged, params);
+      setSteps((prev) => [
+        ...prev,
+        { uid: makeUid(), op_id: opId, params: merged, enabled: true, breakpoint: false },
+      ]);
+      setActiveTab('output');
+    },
+    [opMap]
+  );
 
   const handleApplyRecipeList = (
-    recipe: { op_id: string; params: Record<string, string | number | boolean>; enabled?: boolean; breakpoint?: boolean }[]
+    recipe: {
+      op_id: string;
+      params: Record<string, string | number | boolean>;
+      enabled?: boolean;
+      breakpoint?: boolean;
+    }[]
   ) => {
     const mapped: RecipeStep[] = recipe.map((r) => {
       const op = opMap.get(r.op_id);
@@ -292,7 +332,7 @@ export function App() {
       const list = Array.isArray(parsed) ? parsed : parsed.steps;
       if (!Array.isArray(list)) throw new Error('Expected a steps array.');
       handleApplyRecipeList(list);
-      showToast('Recipe imported');
+      showToast('Pipeline imported');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Invalid recipe JSON');
     }
@@ -328,9 +368,9 @@ export function App() {
       setSaveRecOpen(false);
       setRecName('');
       setRecDesc('');
-      showToast('Recipe saved');
+      showToast('Template saved');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to save recipe');
+      showToast(err instanceof Error ? err.message : 'Failed to save template');
     }
   };
 
@@ -338,13 +378,13 @@ export function App() {
     setInput(exp.input_text);
     handleApplyRecipeList(exp.recipe);
     setView('workbench');
-    showToast(`Loaded "${exp.title}"`);
+    showToast(`Loaded “${exp.title}”`);
   };
 
   const handleLoadSavedRecipe = (rec: SavedRecipeRecord) => {
     handleApplyRecipeList(rec.recipe);
     setView('workbench');
-    showToast(`Loaded recipe "${rec.name}"`);
+    showToast(`Loaded “${rec.name}”`);
   };
 
   return (
@@ -366,8 +406,11 @@ export function App() {
         isDesktop={isDesktop}
       />
 
-      {view === 'workbench' && (
-        <main className="grid flex-1 grid-cols-1 lg:min-h-0 lg:grid-cols-[285px_345px_1fr] lg:grid-rows-[minmax(0,1fr)] lg:overflow-hidden">
+      {view === 'workbench' ? (
+        <main
+          id="cs-main-workbench"
+          className="grid flex-1 grid-cols-1 lg:min-h-0 lg:grid-cols-[280px_340px_1fr] lg:grid-rows-[minmax(0,1fr)] lg:overflow-hidden"
+        >
           <OperationsPane operations={operations} lang={lang} onAdd={handleAddOp} />
           <RecipePane
             steps={steps}
@@ -393,7 +436,8 @@ export function App() {
             }
             onReorder={(fromIdx, toIdx) =>
               setSteps((prev) => {
-                if (fromIdx < 0 || toIdx < 0 || fromIdx >= prev.length || toIdx >= prev.length) return prev;
+                if (fromIdx < 0 || toIdx < 0 || fromIdx >= prev.length || toIdx >= prev.length)
+                  return prev;
                 const copy = [...prev];
                 const [item] = copy.splice(fromIdx, 1);
                 copy.splice(toIdx, 0, item);
@@ -419,10 +463,12 @@ export function App() {
               setSteps((prev) => prev.map((s) => (s.uid === uid ? { ...s, enabled: !s.enabled } : s)))
             }
             onToggleBreakpoint={(uid) =>
-              setSteps((prev) => prev.map((s) => (s.uid === uid ? { ...s, breakpoint: !s.breakpoint } : s)))
+              setSteps((prev) =>
+                prev.map((s) => (s.uid === uid ? { ...s, breakpoint: !s.breakpoint } : s))
+              )
             }
             onRemove={(uid) => setSteps((prev) => prev.filter((s) => s.uid !== uid))}
-            onClear={() => setSteps([])}
+            onClear={handleClearRecipe}
             onBake={() => executePipeline(input, steps)}
             onMagic={handleRunMagic}
             onOpenSaveExp={() => setSaveExpOpen(true)}
@@ -436,6 +482,8 @@ export function App() {
             setInput={setInput}
             lang={lang}
             result={pipelineResult}
+            isRunning={isRunning}
+            sweepKey={sweepKey}
             analysis={analysis}
             analysisLoading={analysisLoading}
             magic={magic}
@@ -454,10 +502,10 @@ export function App() {
             onAddSuggested={handleAddSuggested}
           />
         </main>
-      )}
+      ) : null}
 
-      {view === 'files' && (
-        <main className="flex-1 overflow-y-auto">
+      {view === 'files' ? (
+        <main id="cs-main-workbench" className="flex-1 overflow-y-auto">
           <FileStegoView
             lang={lang}
             onSendToWorkbench={(txt) => {
@@ -467,17 +515,17 @@ export function App() {
             }}
           />
         </main>
-      )}
+      ) : null}
 
-      {view === 'history' && (
-        <main className="flex-1 overflow-y-auto">
+      {view === 'history' ? (
+        <main id="cs-main-workbench" className="flex-1 overflow-y-auto">
           <ExperimentsView
             lang={lang}
             onLoadExperiment={handleLoadExperiment}
             onLoadRecipe={handleLoadSavedRecipe}
           />
         </main>
-      )}
+      ) : null}
 
       <StatusBar
         lang={lang}
@@ -495,19 +543,29 @@ export function App() {
         onAddOp={handleAddOp}
         onLoadSample={handleLoadSample}
         onRunMagic={handleRunMagic}
-        onClearRecipe={() => setSteps([])}
+        onClearRecipe={handleClearRecipe}
       />
 
       {/* Save Experiment Modal */}
-      {saveExpOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+      {saveExpOpen ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={tr.saveExp}
+          className="cs-anim-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 overscroll-contain"
+          onClick={() => setSaveExpOpen(false)}
+        >
           <form
+            onClick={(e) => e.stopPropagation()}
             onSubmit={handleSaveExperiment}
-            className="w-full max-w-md space-y-3 rounded-xl border border-borderstrong bg-surface p-4 shadow-xl"
+            className="cs-anim-modal w-full max-w-md space-y-3 rounded-lg border border-borderstrong bg-surface p-4 shadow-xl"
           >
             <h3 className="font-display text-sm font-semibold text-cs-text">{tr.saveExp}</h3>
             <input
               type="text"
+              name="experiment_title"
+              autoComplete="off"
+              aria-label={tr.expTitlePlaceholder}
               required
               value={expTitle}
               onChange={(e) => setExpTitle(e.target.value)}
@@ -516,6 +574,9 @@ export function App() {
             />
             <input
               type="text"
+              name="experiment_tags"
+              autoComplete="off"
+              aria-label={tr.expTagsPlaceholder}
               value={expTags}
               onChange={(e) => setExpTags(e.target.value)}
               placeholder={tr.expTagsPlaceholder}
@@ -523,6 +584,8 @@ export function App() {
             />
             <textarea
               rows={3}
+              name="experiment_notes"
+              aria-label={tr.expNotesPlaceholder}
               value={expNotes}
               onChange={(e) => setExpNotes(e.target.value)}
               placeholder={tr.expNotesPlaceholder}
@@ -545,29 +608,41 @@ export function App() {
             </div>
           </form>
         </div>
-      )}
+      ) : null}
 
       {/* Save Recipe Modal */}
-      {saveRecOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+      {saveRecOpen ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={tr.saveRecipe}
+          className="cs-anim-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 overscroll-contain"
+          onClick={() => setSaveRecOpen(false)}
+        >
           <form
+            onClick={(e) => e.stopPropagation()}
             onSubmit={handleSaveRecipe}
-            className="w-full max-w-md space-y-3 rounded-xl border border-borderstrong bg-surface p-4 shadow-xl"
+            className="cs-anim-modal w-full max-w-md space-y-3 rounded-lg border border-borderstrong bg-surface p-4 shadow-xl"
           >
             <h3 className="font-display text-sm font-semibold text-cs-text">{tr.saveRecipe}</h3>
             <input
               type="text"
+              name="recipe_name"
+              autoComplete="off"
+              aria-label="Template name"
               required
               value={recName}
               onChange={(e) => setRecName(e.target.value)}
-              placeholder="Recipe name"
+              placeholder="Template name…"
               className="w-full"
             />
             <textarea
               rows={2}
+              name="recipe_description"
+              aria-label="Template description"
               value={recDesc}
               onChange={(e) => setRecDesc(e.target.value)}
-              placeholder="Short description..."
+              placeholder="Short description…"
               className="w-full"
             />
             <div className="flex justify-end gap-2">
@@ -587,16 +662,26 @@ export function App() {
             </div>
           </form>
         </div>
-      )}
+      ) : null}
 
-      {toast && (
+      {toast ? (
         <div
           role="status"
-          className="fixed bottom-9 right-4 z-50 rounded-lg border border-borderstrong bg-elevated px-3.5 py-2 text-xs font-medium text-cs-text shadow-xl"
+          aria-live="polite"
+          className="cs-anim-toast fixed bottom-9 right-4 z-50 flex items-center gap-3 rounded-md border border-borderstrong bg-elevated px-3.5 py-2 text-xs font-medium text-cs-text shadow-xl"
         >
-          {toast}
+          <span>{toast}</span>
+          {undoSteps ? (
+            <button
+              type="button"
+              onClick={handleUndoClear}
+              className="font-semibold text-signal hover:underline"
+            >
+              {tr.undo}
+            </button>
+          ) : null}
         </div>
-      )}
+      ) : null}
     </div>
   );
 }

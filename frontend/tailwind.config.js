@@ -14,13 +14,13 @@ export default {
         'cs-muted': 'var(--cs-muted)',
         'cs-dim': 'var(--cs-dim)',
         cobalt: '#2563EB',
-        signal: '#38BDF8',
-        amberlp: '#D99B26',
-        tealok: '#10B981',
+        signal: 'var(--cs-signal)',
+        amberlp: 'var(--cs-amber)',
+        tealok: 'var(--cs-emerald)',
       },
       fontFamily: {
-        display: ['Space Grotesk', 'Inter', 'system-ui', 'sans-serif'],
-        sans: ['Inter', 'system-ui', '-apple-system', 'Segoe UI', 'sans-serif'],
+        display: ['Space Grotesk', 'IBM Plex Sans', 'system-ui', 'sans-serif'],
+        sans: ['IBM Plex Sans', 'system-ui', '-apple-system', 'Segoe UI', 'sans-serif'],
         mono: [
           'JetBrains Mono',
           'Cascadia Code',

@@ -3,7 +3,6 @@ import {
   ArrowDown,
   ArrowUp,
   BookmarkPlus,
-  ChevronDown,
   ChevronRight,
   CopyPlus,
   Download,
@@ -13,8 +12,8 @@ import {
   Layers,
   OctagonAlert,
   Play,
+  Radar,
   Save,
-  Sparkles,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -59,9 +58,10 @@ function ParamControl({
 
   if (spec.type === 'boolean') {
     return (
-      <label className="flex cursor-pointer items-center gap-2 rounded border border-borderline/60 bg-canvas/50 px-2 py-1.5 text-xs text-cs-text">
+      <label className="flex cursor-pointer items-center gap-2 rounded border border-borderline/70 bg-canvas/60 px-2 py-1.5 text-xs text-cs-text">
         <input
           type="checkbox"
+          name={spec.name}
           checked={Boolean(value)}
           onChange={(e) => onChange(e.target.checked)}
           className="h-3.5 w-3.5 accent-blue-600"
@@ -76,9 +76,10 @@ function ParamControl({
       <span className="text-[11px] font-medium text-cs-muted">{label}</span>
       {spec.type === 'select' ? (
         <select
+          name={spec.name}
           value={String(value ?? spec.default)}
           onChange={(e) => onChange(e.target.value)}
-          className="w-full py-1 px-2 text-xs"
+          className="w-full px-2 py-1 text-xs"
         >
           {(spec.options ?? []).map((opt) => (
             <option key={opt.value} value={opt.value}>
@@ -89,28 +90,36 @@ function ParamControl({
       ) : spec.type === 'textarea' ? (
         <textarea
           rows={2}
+          name={spec.name}
+          autoComplete="off"
+          spellCheck={false}
           value={String(value ?? '')}
           placeholder={spec.placeholder}
           onChange={(e) => onChange(e.target.value)}
-          className="cipher-mono w-full font-mono text-xs py-1 px-2"
+          className="cipher-mono w-full px-2 py-1 font-mono text-xs"
         />
       ) : spec.type === 'number' ? (
         <input
           type="number"
+          name={spec.name}
+          inputMode="numeric"
           value={value === '' ? '' : Number(value)}
           min={spec.min ?? undefined}
           max={spec.max ?? undefined}
           step={spec.step ?? 1}
           onChange={(e) => onChange(e.target.value === '' ? '' : Number(e.target.value))}
-          className="w-full font-mono tabular-nums py-1 px-2 text-xs"
+          className="w-full px-2 py-1 font-mono text-xs tabular-nums"
         />
       ) : (
         <input
           type="text"
+          name={spec.name}
+          autoComplete="off"
+          spellCheck={false}
           value={String(value ?? '')}
           placeholder={spec.placeholder}
           onChange={(e) => onChange(e.target.value)}
-          className="cipher-mono w-full font-mono py-1 px-2 text-xs"
+          className="cipher-mono w-full px-2 py-1 font-mono text-xs"
         />
       )}
     </label>
@@ -153,11 +162,14 @@ export function RecipePane({
   };
 
   return (
-    <section className="flex min-h-0 flex-col overflow-hidden border-b border-borderline bg-surface/75 lg:h-full lg:border-b-0 lg:border-r">
+    <section
+      aria-label={tr.recipe}
+      className="flex min-h-0 flex-col overflow-hidden border-b border-borderline bg-surface/80 lg:h-full lg:border-b-0 lg:border-r"
+    >
       <div className="flex items-center justify-between border-b border-borderline bg-surface px-3 py-2.5">
         <div className="flex items-center gap-2">
-          <h2 className="font-display text-xs font-semibold tracking-wide text-cs-text">{tr.recipe}</h2>
-          <span className="tabular-nums rounded-full border border-borderline bg-elevated px-2 py-0.5 font-mono text-[10px] text-cs-muted">
+          <h2 className="font-display text-xs font-semibold tracking-tight text-cs-text">{tr.recipe}</h2>
+          <span className="tabular-nums rounded border border-borderline bg-elevated px-1.5 py-0.5 font-mono text-[10px] text-cs-muted">
             {steps.length}
           </span>
         </div>
@@ -181,14 +193,20 @@ export function RecipePane({
           >
             <Upload className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
-          <input ref={fileRef} type="file" accept=".json,application/json" className="hidden" onChange={handleFileImport} />
+          <input
+            ref={fileRef}
+            type="file"
+            accept=".json,application/json"
+            className="hidden"
+            onChange={handleFileImport}
+          />
           <button
             type="button"
             onClick={onClear}
             disabled={steps.length === 0}
             title={tr.clear}
             aria-label={tr.clear}
-            className="flex h-7 w-7 items-center justify-center rounded border border-transparent text-cs-muted hover:border-rose-500/30 hover:bg-rose-500/15 hover:text-rose-400 disabled:opacity-35"
+            className="flex h-7 w-7 items-center justify-center rounded border border-transparent text-cs-muted hover:border-rose-500/30 hover:bg-rose-500/12 hover:text-rose-400 disabled:opacity-35"
           >
             <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
@@ -198,9 +216,9 @@ export function RecipePane({
       {/* Pipeline Canvas */}
       <div className="bench-grid-bg max-h-96 overflow-y-auto px-3 py-3 lg:max-h-none lg:flex-1">
         {steps.length === 0 ? (
-          <div className="flex h-full min-h-[160px] flex-col items-center justify-center rounded-xl border border-dashed border-borderstrong/60 bg-surface/65 px-5 py-8 text-center">
-            <div className="mb-2.5 flex h-10 w-10 items-center justify-center rounded-lg border border-borderline bg-elevated text-signal">
-              <Layers className="h-5 w-5" aria-hidden="true" />
+          <div className="flex h-full min-h-[160px] flex-col items-center justify-center rounded-lg border border-dashed border-borderstrong/60 bg-surface/75 px-5 py-8 text-center">
+            <div className="mb-2.5 flex h-9 w-9 items-center justify-center rounded-md border border-borderline bg-elevated text-cs-muted">
+              <Layers className="h-4 w-4" aria-hidden="true" />
             </div>
             <div className="font-display text-xs font-semibold text-cs-text">{tr.recipeEmptyTitle}</div>
             <p className="mt-1 max-w-[240px] text-[11px] leading-relaxed text-cs-muted">{tr.recipeEmpty}</p>
@@ -209,7 +227,7 @@ export function RecipePane({
               onClick={onOpenPalette}
               className="mt-3 rounded-md border border-borderstrong bg-elevated px-3 py-1 text-[11px] font-medium text-cs-text hover:border-signal"
             >
-              + Quick Add (Ctrl+K)
+              Ctrl+K — {tr.quickSearch}
             </button>
           </div>
         ) : (
@@ -221,7 +239,7 @@ export function RecipePane({
               const isCollapsed = Boolean(collapsedSteps[step.uid]);
 
               return (
-                <div key={step.uid}>
+                <div key={step.uid} className="cs-anim-step">
                   <div
                     draggable
                     onDragStart={() => setDragIdx(idx)}
@@ -230,7 +248,7 @@ export function RecipePane({
                       if (dragIdx !== null && dragIdx !== idx) onReorder(dragIdx, idx);
                       setDragIdx(null);
                     }}
-                    className={`rounded-lg border border-borderline border-l-[3px] bg-surface shadow-xs transition-opacity ${
+                    className={`select-none rounded-md border border-borderline border-l-2 bg-surface transition-opacity duration-150 ${
                       meta.accent
                     } ${step.enabled ? '' : 'opacity-45'} ${
                       step.breakpoint ? 'ring-1 ring-amberlp/70' : ''
@@ -242,44 +260,46 @@ export function RecipePane({
                           className="h-3.5 w-3.5 shrink-0 cursor-grab text-cs-dim"
                           aria-hidden="true"
                         />
-                        {spec && spec.params.length > 0 && (
+                        {spec && spec.params.length > 0 ? (
                           <button
                             type="button"
+                            aria-expanded={!isCollapsed}
                             onClick={() =>
                               setCollapsedSteps((prev) => ({ ...prev, [step.uid]: !prev[step.uid] }))
                             }
                             aria-label="Toggle step parameters"
                             className="rounded p-0.5 text-cs-dim hover:text-cs-text"
                           >
-                            {isCollapsed ? (
-                              <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
-                            ) : (
-                              <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-                            )}
+                            <ChevronRight
+                              className={`h-3.5 w-3.5 transition-transform duration-150 ${
+                                isCollapsed ? '' : 'rotate-90'
+                              }`}
+                              aria-hidden="true"
+                            />
                           </button>
-                        )}
-                        <span className="rounded bg-elevated px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-cs-muted">
+                        ) : null}
+                        <span className="rounded bg-elevated px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums text-cs-muted">
                           {String(idx + 1).padStart(2, '0')}
                         </span>
-                        <span className="truncate text-xs font-semibold text-cs-text">
+                        <span className="truncate text-xs font-medium text-cs-text">
                           {spec ? (lang === 'ru' ? spec.name_ru : spec.name) : step.op_id}
                         </span>
                       </div>
 
                       <div className="flex shrink-0 items-center gap-0.5">
-                        {trace && (
+                        {trace ? (
                           <span
                             className={`mr-1 hidden rounded px-1.5 py-0.5 font-mono text-[10px] tabular-nums sm:inline-block ${
                               trace.status === 'error'
                                 ? 'bg-rose-500/15 text-rose-400'
                                 : trace.status === 'ok'
-                                ? 'bg-teal-500/12 text-tealok'
+                                ? 'bg-elevated text-cs-muted'
                                 : 'bg-elevated text-cs-dim'
                             }`}
                           >
-                            {trace.status === 'ok' ? `${trace.byte_length}B` : trace.status}
+                            {trace.status === 'ok' ? `${trace.byte_length} B` : trace.status}
                           </span>
-                        )}
+                        ) : null}
                         <button
                           type="button"
                           onClick={() => onMove(step.uid, -1)}
@@ -336,15 +356,15 @@ export function RecipePane({
                           type="button"
                           onClick={() => onRemove(step.uid)}
                           aria-label="Remove step"
-                          className="rounded p-1 text-cs-muted hover:bg-rose-500/20 hover:text-rose-400"
+                          className="rounded p-1 text-cs-muted hover:bg-rose-500/15 hover:text-rose-400"
                         >
                           <Trash2 className="h-3 w-3" aria-hidden="true" />
                         </button>
                       </div>
                     </div>
 
-                    {spec && spec.params.length > 0 && !isCollapsed && (
-                      <div className="grid grid-cols-1 gap-2 bg-elevated/40 px-2.5 py-2 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
+                    {spec && spec.params.length > 0 && !isCollapsed ? (
+                      <div className="cs-anim-drawer grid grid-cols-1 gap-2 bg-elevated/35 px-2.5 py-2 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
                         {spec.params.map((p) => (
                           <ParamControl
                             key={p.name}
@@ -355,15 +375,14 @@ export function RecipePane({
                           />
                         ))}
                       </div>
-                    )}
+                    ) : null}
                   </div>
 
-                  {/* Flow connector to next step */}
-                  {idx < steps.length - 1 && (
+                  {idx < steps.length - 1 ? (
                     <div className="flex justify-center py-0.5" aria-hidden="true">
-                      <div className="h-3 w-[2px] bg-borderstrong" />
+                      <div className="h-2.5 w-[1px] bg-borderstrong" />
                     </div>
-                  )}
+                  ) : null}
                 </div>
               );
             })}
@@ -372,13 +391,13 @@ export function RecipePane({
       </div>
 
       {/* Control Deck */}
-      <div className="border-t border-borderline bg-surface px-2.5 py-2.5 space-y-2">
+      <div className="space-y-2 border-t border-borderline bg-surface px-2.5 py-2.5">
         <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={onBake}
             disabled={isRunning}
-            className="flex flex-1 items-center justify-center gap-1.5 rounded-md bg-cobalt px-3 py-2 text-xs font-semibold text-white shadow-xs hover:bg-blue-600 disabled:opacity-50"
+            className="flex flex-1 items-center justify-center gap-1.5 rounded-md bg-cobalt px-3 py-2 text-xs font-semibold text-white hover:bg-blue-600 disabled:opacity-50"
           >
             <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
             <span>{tr.bake}</span>
@@ -386,9 +405,9 @@ export function RecipePane({
           <button
             type="button"
             onClick={onMagic}
-            className="flex items-center justify-center gap-1.5 rounded-md border border-amberlp/50 bg-amberlp/15 px-3 py-2 text-xs font-semibold text-amberlp hover:bg-amberlp/25"
+            className="flex items-center justify-center gap-1.5 rounded-md border border-borderstrong bg-elevated px-3 py-2 text-xs font-medium text-cs-text hover:border-signal hover:bg-hoverbg"
           >
-            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+            <Radar className="h-3.5 w-3.5 text-amberlp" aria-hidden="true" />
             <span>{tr.magic}</span>
           </button>
         </div>
@@ -398,7 +417,7 @@ export function RecipePane({
             onClick={onOpenSaveExp}
             className="flex items-center justify-center gap-1.5 rounded-md border border-borderline bg-elevated px-2 py-1.5 text-xs font-medium text-cs-text hover:border-borderstrong"
           >
-            <Save className="h-3.5 w-3.5 text-cs-muted" aria-hidden="true" />
+            <Save className="h-3.5 w-3.5 text-cs-dim" aria-hidden="true" />
             <span>{tr.saveExp}</span>
           </button>
           <button
@@ -407,7 +426,7 @@ export function RecipePane({
             disabled={steps.length === 0}
             className="flex items-center justify-center gap-1.5 rounded-md border border-borderline bg-elevated px-2 py-1.5 text-xs font-medium text-cs-text hover:border-borderstrong disabled:opacity-40"
           >
-            <BookmarkPlus className="h-3.5 w-3.5 text-cs-muted" aria-hidden="true" />
+            <BookmarkPlus className="h-3.5 w-3.5 text-cs-dim" aria-hidden="true" />
             <span>{tr.saveRecipe}</span>
           </button>
         </div>
