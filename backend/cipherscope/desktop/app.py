@@ -1,16 +1,29 @@
-"""Native desktop window wrapper for CipherScope using pywebview (Edge WebView2) with app-mode fallback."""
+"""Zero-HTTP Native Desktop Application for CipherScope via PyWebView (Edge WebView2 IPC + Native OS Dialogs)."""
 
 from __future__ import annotations
 
-import os
-import shutil
+import base64
+from pathlib import Path
 import socket
-import subprocess
 import sys
-import threading
-import time
-import urllib.request
-import webbrowser
+from typing import Any
+
+from cipherscope.analysis.detector import detect_input
+from cipherscope.analysis.magic import run_magic
+from cipherscope.analysis.stats import analyze_text
+from cipherscope.core.limits import DEFAULT_MAGIC_TIMEOUT_MS, MAX_UPLOAD_BYTES, check_input_size
+from cipherscope.core.registry import initialize_registry
+from cipherscope.core.types import DataPayload
+from cipherscope.files.inspector import inspect_file
+from cipherscope.files.stego import analyze_stego
+from cipherscope.pipeline.engine import run_pipeline
+from cipherscope.storage.db import StorageDB
+
+_STEGO_TYPES = {"PNG", "JPEG", "GIF87a", "GIF89a", "BMP", "WEBP", "WAV"}
+
+
+def _repo_root() -> Path:
+    return Path(__file__).resolve().parents[3]
 
 
 def _find_free_port(preferred: int = 8765, host: str = "127.0.0.1") -> int:
@@ -23,109 +36,239 @@ def _find_free_port(preferred: int = 8765, host: str = "127.0.0.1") -> int:
         return int(s.getsockname()[1])
 
 
-def _wait_for_server(url: str, timeout_sec: float = 8.0) -> bool:
-    deadline = time.perf_counter() + timeout_sec
-    while time.perf_counter() < deadline:
-        try:
-            with urllib.request.urlopen(url, timeout=0.5) as resp:
-                if resp.status == 200:
-                    return True
-        except Exception:
-            time.sleep(0.08)
-    return False
+class CipherScopeDesktopBridge:
+    """In-process Python <-> WebView2 IPC bridge (zero FastAPI/Uvicorn HTTP overhead)."""
 
+    def __init__(self, db_path: Path | None = None) -> None:
+        self._reg = initialize_registry()
+        self._db = StorageDB(db_path=db_path)
+        self._window: Any = None
+        self._last_binary_path: Path | None = None
 
-def _launch_browser_app_fallback(url: str) -> bool:
-    """Fallback to Edge or Chrome in chromeless --app mode if pywebview backend is unavailable."""
-    candidates: list[str] = []
-    if sys.platform == "win32":
-        prog_files = [
-            os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
-            os.environ.get("ProgramFiles", r"C:\Program Files"),
-            os.environ.get("LOCALAPPDATA", ""),
-        ]
-        rel_paths = [
-            r"Microsoft\Edge\Application\msedge.exe",
-            r"Google\Chrome\Application\chrome.exe",
-        ]
-        for base in prog_files:
-            if not base:
-                continue
-            for rel in rel_paths:
-                full = os.path.join(base, rel)
-                if os.path.isfile(full):
-                    candidates.append(full)
-    for binary in ("msedge", "google-chrome", "chromium", "chrome"):
-        found = shutil.which(binary)
-        if found:
-            candidates.append(found)
+    def attach_window(self, window: Any) -> None:
+        self._window = window
 
-    for exe in candidates:
-        try:
-            proc = subprocess.Popen([exe, f"--app={url}", "--window-size=1440,900"])
-            proc.wait()
-            return True
-        except Exception:
-            continue
+    def is_desktop_ipc(self) -> bool:
+        return True
 
-    webbrowser.open(url)
-    return False
+    def get_operations(self) -> dict[str, Any]:
+        return {
+            "operations": self._reg.to_metadata_list(),
+            "plugins": self._reg.plugin_report,
+        }
 
+    def reload_plugins(self) -> dict[str, Any]:
+        initialize_registry(force_reload_plugins=True)
+        return {
+            "operations": self._reg.to_metadata_list(),
+            "plugins": self._reg.plugin_report,
+        }
 
-def launch_desktop(host: str = "127.0.0.1", port: int = 0, width: int = 1440, height: int = 900) -> int:
-    import uvicorn
+    def run_pipeline(self, input_text: str, steps: list[dict[str, Any]]) -> dict[str, Any]:
+        return run_pipeline(DataPayload.from_text(input_text), steps)
 
-    chosen_port = port if port > 0 else _find_free_port(8765, host=host)
-    config = uvicorn.Config(
-        "cipherscope.api.app:app",
-        host=host,
-        port=chosen_port,
-        log_level="warning",
-        access_log=False,
-    )
-    server = uvicorn.Server(config)
+    def analyze(self, input_text: str, language: str = "auto") -> dict[str, Any]:
+        payload = DataPayload.from_text(input_text)
+        return {
+            "detections": detect_input(payload),
+            "stats": analyze_text(payload, language=language),
+        }
 
-    thread = threading.Thread(target=server.run, name="cipherscope-api", daemon=True)
-    thread.start()
+    def magic(
+        self,
+        input_text: str,
+        language: str = "auto",
+        timeout_ms: int = DEFAULT_MAGIC_TIMEOUT_MS,
+    ) -> dict[str, Any]:
+        return run_magic(
+            DataPayload.from_text(input_text),
+            max_results=12,
+            timeout_ms=timeout_ms,
+            depth=2,
+            language=language,
+        )
 
-    health_url = f"http://{host}:{chosen_port}/api/health"
-    app_url = f"http://{host}:{chosen_port}/?mode=desktop"
-    if not _wait_for_server(health_url, timeout_sec=10.0):
-        print("ERROR: CipherScope backend failed to start in time.", file=sys.stderr)
-        server.should_exit = True
-        return 1
+    def inspect_file_base64(
+        self,
+        filename: str,
+        b64_data: str,
+        min_string_len: int = 4,
+        hex_bytes: int = 2048,
+    ) -> dict[str, Any]:
+        data = base64.b64decode(b64_data)
+        self._last_binary_path = None
+        return inspect_file(data, filename=filename, min_string_len=min_string_len, hex_bytes=hex_bytes)
 
-    try:
+    def stego_file_base64(
+        self,
+        filename: str,
+        b64_data: str,
+        channels: str = "RGB",
+        bit_plane: int = 0,
+        plane_channel: str = "R",
+        max_bytes: int = 512,
+    ) -> dict[str, Any]:
+        data = base64.b64decode(b64_data)
+        return analyze_stego(
+            data,
+            filename=filename,
+            channels=channels,
+            bit_plane=bit_plane,
+            plane_channel=plane_channel,
+            max_bytes=max_bytes,
+            include_planes=True,
+        )
+
+    # --- Native OS File Dialogs (Direct Disk I/O, Zero Browser Upload) ---
+
+    def pick_and_inspect_file(self, min_string_len: int = 4, hex_bytes: int = 2048) -> dict[str, Any] | None:
+        if self._window is None:
+            return None
         import webview  # type: ignore
 
-        webview.create_window(
-            title="CipherScope — Cryptanalysis Workbench",
-            url=app_url,
-            width=width,
-            height=height,
-            min_size=(1024, 680),
-            background_color="#0A0E14",
-            text_select=True,
-        )
-        try:
-            if sys.platform == "win32":
-                webview.start(gui="edgechromium", private_mode=False)
-            else:
-                webview.start(private_mode=False)
-        except Exception:
-            webview.start(private_mode=False)
-    except Exception as exc:
-        print(f"Native WebView unavailable ({exc}); opening frameless browser app window...", file=sys.stderr)
-        launched_blocking = _launch_browser_app_fallback(app_url)
-        if not launched_blocking:
-            print(f"CipherScope running at {app_url} — press Ctrl+C to stop.")
-            try:
-                while thread.is_alive():
-                    time.sleep(0.5)
-            except KeyboardInterrupt:
-                pass
-    finally:
-        server.should_exit = True
-        thread.join(timeout=2.0)
+        result = self._window.create_file_dialog(webview.OPEN_DIALOG, allow_multiple=False)
+        if not result:
+            return None
+        picked = Path(result[0] if isinstance(result, (list, tuple)) else result)
+        data = picked.read_bytes()
+        check_input_size(data, limit=MAX_UPLOAD_BYTES, label="Selected file")
+        self._last_binary_path = picked
+        info = inspect_file(data, filename=picked.name, min_string_len=min_string_len, hex_bytes=hex_bytes)
+        stego = None
+        if info["file_type"] in _STEGO_TYPES:
+            stego = analyze_stego(
+                data,
+                filename=picked.name,
+                channels="RGB",
+                bit_plane=0,
+                plane_channel="R",
+                max_bytes=512,
+                include_planes=True,
+            )
+        return {"filename": picked.name, "inspect": info, "stego": stego}
 
+    def refresh_last_stego(
+        self,
+        channels: str = "RGB",
+        bit_plane: int = 0,
+        plane_channel: str = "R",
+        max_bytes: int = 512,
+    ) -> dict[str, Any] | None:
+        if self._last_binary_path is None or not self._last_binary_path.is_file():
+            return None
+        data = self._last_binary_path.read_bytes()
+        return analyze_stego(
+            data,
+            filename=self._last_binary_path.name,
+            channels=channels,
+            bit_plane=bit_plane,
+            plane_channel=plane_channel,
+            max_bytes=max_bytes,
+            include_planes=True,
+        )
+
+    def pick_text_file(self) -> dict[str, str] | None:
+        if self._window is None:
+            return None
+        import webview  # type: ignore
+
+        result = self._window.create_file_dialog(webview.OPEN_DIALOG, allow_multiple=False)
+        if not result:
+            return None
+        picked = Path(result[0] if isinstance(result, (list, tuple)) else result)
+        check_input_size(picked.read_bytes(), limit=MAX_UPLOAD_BYTES, label="Selected file")
+        return {"filename": picked.name, "content": picked.read_text(encoding="utf-8", errors="replace")}
+
+    def save_json_dialog(self, default_name: str, json_content: str) -> bool:
+        if self._window is None:
+            return False
+        import webview  # type: ignore
+
+        result = self._window.create_file_dialog(
+            webview.SAVE_DIALOG,
+            save_filename=default_name,
+            file_types=("JSON Files (*.json)", "All files (*.*)"),
+        )
+        if not result:
+            return False
+        target = Path(result[0] if isinstance(result, (list, tuple)) else result)
+        target.write_text(json_content, encoding="utf-8")
+        return True
+
+    # --- SQLite Storage ---
+
+    def list_experiments(self, search: str = "") -> dict[str, Any]:
+        return {"experiments": self._db.list_experiments(search=search, limit=100)}
+
+    def create_experiment(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._db.create_experiment(
+            title=str(payload.get("title", "Experiment")),
+            recipe=list(payload.get("recipe") or []),
+            input_text=str(payload.get("input_text", "")),
+            output_preview=str(payload.get("output_preview", "")),
+            notes=str(payload.get("notes", "")),
+            tags=str(payload.get("tags", "")),
+        )
+
+    def update_experiment(self, exp_id: int, body: dict[str, Any]) -> dict[str, Any] | None:
+        return self._db.update_experiment(
+            int(exp_id),
+            title=body.get("title"),
+            notes=body.get("notes"),
+            tags=body.get("tags"),
+        )
+
+    def delete_experiment(self, exp_id: int) -> dict[str, Any]:
+        return {"deleted": self._db.delete_experiment(int(exp_id)), "id": int(exp_id)}
+
+    def list_recipes(self) -> dict[str, Any]:
+        return {"recipes": self._db.list_recipes(limit=100)}
+
+    def create_recipe(self, name: str, description: str, recipe: list[dict[str, Any]]) -> dict[str, Any]:
+        return self._db.create_recipe(name=name, recipe=recipe, description=description)
+
+    def delete_recipe(self, recipe_id: int) -> dict[str, Any]:
+        return {"deleted": self._db.delete_recipe(int(recipe_id)), "id": int(recipe_id)}
+
+
+def launch_desktop(width: int = 1440, height: int = 900) -> int:
+    """Launch CipherScope as a standalone native OS window with direct Python IPC (zero FastAPI/Uvicorn)."""
+    dist_index = _repo_root() / "frontend" / "dist" / "index.html"
+    if not dist_index.is_file():
+        print(
+            f"ERROR: Desktop UI bundle not found at {dist_index}. Run 'npm run build' in frontend/.",
+            file=sys.stderr,
+        )
+        return 1
+
+    import webview  # type: ignore
+
+    bridge = CipherScopeDesktopBridge()
+    window = webview.create_window(
+        title="CipherScope",
+        url=str(dist_index),
+        js_api=bridge,
+        width=width,
+        height=height,
+        min_size=(1024, 680),
+        background_color="#0B0E13",
+        text_select=True,
+    )
+    bridge.attach_window(window)
+
+    if sys.platform == "win32":
+        try:
+            webview.start(gui="edgechromium", http_server=True, private_mode=False)
+            return 0
+        except Exception:
+            pass
+    webview.start(http_server=True, private_mode=False)
     return 0
+
+
+def main_entry() -> int:
+    return launch_desktop()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main_entry())

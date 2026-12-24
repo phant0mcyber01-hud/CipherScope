@@ -118,9 +118,7 @@ def main(argv: list[str] | None = None) -> int:
     p_tui.add_argument("--text", "-t", default=None)
     p_tui.add_argument("--file", "-f", default=None)
 
-    p_desk = sub.add_parser("desktop", help="Launch native Desktop application window")
-    p_desk.add_argument("--host", default="127.0.0.1")
-    p_desk.add_argument("--port", type=int, default=0)
+    p_desk = sub.add_parser("desktop", help="Launch standalone native Desktop application (zero-HTTP IPC)")
     p_desk.add_argument("--width", type=int, default=1440)
     p_desk.add_argument("--height", type=int, default=900)
 
@@ -269,7 +267,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "desktop":
         from cipherscope.desktop.app import launch_desktop
 
-        return launch_desktop(host=args.host, port=args.port, width=args.width, height=args.height)
+        return launch_desktop(width=args.width, height=args.height)
 
     if args.command == "serve":
         import uvicorn

@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cipherscope"
-version = "0.1.0"
-description = "Extensible cryptanalysis framework and CyberChef-inspired workbench"
+version = "0.2.0"
+description = "Extensible cryptanalysis framework with Native Desktop IPC and Terminal TUI workbenches"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115.0",
@@ -27,6 +27,10 @@ dev = [
 
 [project.scripts]
 cipherscope = "cipherscope.cli.main:main"
+cipherscope-tui = "cipherscope.tui.app:main_entry"
+
+[project.gui-scripts]
+cipherscope-desktop = "cipherscope.desktop.app:main_entry"
 
 [tool.setuptools.packages.find]
 where = ["backend"]

@@ -1,7 +1,8 @@
-"""Classical ciphers: Caesar, ROT13/47, Atbash, Affine, Vigenere, Rail Fence, Substitution, XOR."""
+"""Classical ciphers optimized with C-backed str.translate and chunked int XOR."""
 
 from __future__ import annotations
 
+from functools import lru_cache
 import re
 from typing import Any
 
@@ -15,26 +16,91 @@ from cipherscope.core.types import (
     ParamSpec,
 )
 
+_HEX_CLEAN_RE = re.compile(r"(?:0[xX]|\\x|[^0-9a-fA-F])+")
 
-def _alpha_map_transform(text: str, alpha: str, mapper) -> str:
+
+@lru_cache(maxsize=512)
+def _caesar_table(alpha: str, shift: int) -> dict[int, int]:
     upper = alpha.upper()
     lower = alpha.lower()
-    idx_u = {ch: i for i, ch in enumerate(upper)}
-    idx_l = {ch: i for i, ch in enumerate(lower)}
-    out: list[str] = []
-    for ch in text:
-        if ch in idx_u:
-            out.append(upper[mapper(idx_u[ch])])
-        elif ch in idx_l:
-            out.append(lower[mapper(idx_l[ch])])
-        else:
-            out.append(ch)
-    return "".join(out)
+    m = len(upper)
+    s = shift % m
+    shifted_u = upper[s:] + upper[:s]
+    shifted_l = lower[s:] + lower[:s]
+    return str.maketrans(upper + lower, shifted_u + shifted_l)
+
+
+@lru_cache(maxsize=64)
+def _atbash_table(alpha: str) -> dict[int, int]:
+    upper = alpha.upper()
+    lower = alpha.lower()
+    return str.maketrans(upper + lower, upper[::-1] + lower[::-1])
+
+
+@lru_cache(maxsize=1)
+def _rot47_table() -> dict[int, int]:
+    src = "".join(chr(c) for c in range(33, 127))
+    dst = "".join(chr(33 + ((c - 33 + 47) % 94)) for c in range(33, 127))
+    return str.maketrans(src, dst)
+
+
+@lru_cache(maxsize=512)
+def _affine_table(alpha: str, a: int, b: int, decrypt: bool) -> dict[int, int]:
+    upper = alpha.upper()
+    lower = alpha.lower()
+    m = len(upper)
+    a_inv = mod_inv(a, m)
+    if not decrypt:
+        dst_u = "".join(upper[(a * i + b) % m] for i in range(m))
+        dst_l = "".join(lower[(a * i + b) % m] for i in range(m))
+    else:
+        dst_u = "".join(upper[(a_inv * (i - b)) % m] for i in range(m))
+        dst_l = "".join(lower[(a_inv * (i - b)) % m] for i in range(m))
+    return str.maketrans(upper + lower, dst_u + dst_l)
+
+
+@lru_cache(maxsize=256)
+def _single_byte_xor_table(key_byte: int) -> bytes:
+    return bytes(b ^ key_byte for b in range(256))
+
+
+def fast_xor_bytes(data: bytes, key_bytes: bytes) -> bytes:
+    """High-speed XOR using C bytes.translate for 1-byte keys and 16 KB C big-int chunks for multi-byte keys."""
+    if not data:
+        return b""
+    klen = len(key_bytes)
+    if klen == 1:
+        kb = key_bytes[0]
+        return data if kb == 0 else data.translate(_single_byte_xor_table(kb))
+
+    n = len(data)
+    chunk_size = 16384
+    if n <= chunk_size:
+        rep = (key_bytes * (n // klen + 1))[:n]
+        return (int.from_bytes(data, "little") ^ int.from_bytes(rep, "little")).to_bytes(n, "little")
+
+    # Align chunk size to a multiple of klen so the key stream stays phase-aligned across chunks
+    aligned = max(klen, (chunk_size // klen) * klen)
+    rep_full = key_bytes * (aligned // klen)
+    rep_int = int.from_bytes(rep_full, "little")
+    out = bytearray(n)
+    mv = memoryview(data)
+    pos = 0
+    while pos + aligned <= n:
+        chunk_int = int.from_bytes(mv[pos : pos + aligned], "little")
+        out[pos : pos + aligned] = (chunk_int ^ rep_int).to_bytes(aligned, "little")
+        pos += aligned
+    if pos < n:
+        rem = n - pos
+        rep_tail = rep_full[:rem]
+        tail_int = int.from_bytes(mv[pos:], "little") ^ int.from_bytes(rep_tail, "little")
+        out[pos:] = tail_int.to_bytes(rem, "little")
+    return bytes(out)
 
 
 def _parse_key_bytes(key: str, fmt: str) -> bytes:
     if fmt == "hex":
-        cleaned = re.sub(r"(?:0[xX]|\\x|[^0-9a-fA-F])+", "", key)
+        cleaned = _HEX_CLEAN_RE.sub("", key)
         if not cleaned:
             raise OperationError("Hex key cannot be empty.", code="invalid_key")
         if len(cleaned) % 2 != 0:
@@ -48,50 +114,31 @@ def _parse_key_bytes(key: str, fmt: str) -> bytes:
 
 def _caesar(payload: DataPayload, params: dict[str, Any]) -> OperationOutput:
     alpha = resolve_alphabet(params["alphabet"], params["custom_alphabet"])
-    m = len(alpha)
     shift = int(params["shift"])
     if params["mode"] == "decrypt":
         shift = -shift
-    out = _alpha_map_transform(payload.as_text(), alpha, lambda i: (i + shift) % m)
-    return OperationOutput(DataPayload.from_text(out))
+    return OperationOutput(DataPayload.from_text(payload.as_text().translate(_caesar_table(alpha, shift))))
 
 
 def _rot13(payload: DataPayload, params: dict[str, Any]) -> OperationOutput:
-    out = _alpha_map_transform(payload.as_text(), EN, lambda i: (i + 13) % 26)
-    return OperationOutput(DataPayload.from_text(out))
+    return OperationOutput(DataPayload.from_text(payload.as_text().translate(_caesar_table(EN, 13))))
 
 
 def _rot47(payload: DataPayload, params: dict[str, Any]) -> OperationOutput:
-    text = payload.as_text()
-    chars = []
-    for ch in text:
-        code = ord(ch)
-        if 33 <= code <= 126:
-            chars.append(chr(33 + ((code - 33 + 47) % 94)))
-        else:
-            chars.append(ch)
-    return OperationOutput(DataPayload.from_text("".join(chars)))
+    return OperationOutput(DataPayload.from_text(payload.as_text().translate(_rot47_table())))
 
 
 def _atbash(payload: DataPayload, params: dict[str, Any]) -> OperationOutput:
     alpha = resolve_alphabet(params["alphabet"], params["custom_alphabet"])
-    m = len(alpha)
-    out = _alpha_map_transform(payload.as_text(), alpha, lambda i: (m - 1) - i)
-    return OperationOutput(DataPayload.from_text(out))
+    return OperationOutput(DataPayload.from_text(payload.as_text().translate(_atbash_table(alpha))))
 
 
 def _affine(payload: DataPayload, params: dict[str, Any]) -> OperationOutput:
     alpha = resolve_alphabet(params["alphabet"], params["custom_alphabet"])
-    m = len(alpha)
     a = int(params["a"])
     b = int(params["b"])
-    # Validate coprimality for both encrypt and decrypt
-    a_inv = mod_inv(a, m)
-    if params["mode"] == "encrypt":
-        out = _alpha_map_transform(payload.as_text(), alpha, lambda i: (a * i + b) % m)
-    else:
-        out = _alpha_map_transform(payload.as_text(), alpha, lambda i: (a_inv * (i - b)) % m)
-    return OperationOutput(DataPayload.from_text(out))
+    tbl = _affine_table(alpha, a, b, params["mode"] == "decrypt")
+    return OperationOutput(DataPayload.from_text(payload.as_text().translate(tbl)))
 
 
 def _vigenere(payload: DataPayload, params: dict[str, Any]) -> OperationOutput:
@@ -104,24 +151,29 @@ def _vigenere(payload: DataPayload, params: dict[str, Any]) -> OperationOutput:
 
     key_indices = [idx_u[ch] for ch in params["key"].upper() if ch in idx_u]
     if not key_indices:
-        raise OperationError("Vigenère key must contain at least one letter from the selected alphabet.", code="invalid_key")
+        raise OperationError(
+            "Vigenère key must contain at least one letter from the selected alphabet.",
+            code="invalid_key",
+        )
+    if params["mode"] == "decrypt":
+        key_indices = [(-k) % m for k in key_indices]
 
-    decrypt = params["mode"] == "decrypt"
+    klen = len(key_indices)
     out: list[str] = []
+    append = out.append
     ki = 0
     for ch in payload.as_text():
-        if ch in idx_u:
-            k = key_indices[ki % len(key_indices)]
-            idx = (idx_u[ch] - k) % m if decrypt else (idx_u[ch] + k) % m
-            out.append(upper[idx])
-            ki += 1
-        elif ch in idx_l:
-            k = key_indices[ki % len(key_indices)]
-            idx = (idx_l[ch] - k) % m if decrypt else (idx_l[ch] + k) % m
-            out.append(lower[idx])
+        iu = idx_u.get(ch)
+        if iu is not None:
+            append(upper[(iu + key_indices[ki % klen]) % m])
             ki += 1
         else:
-            out.append(ch)
+            il = idx_l.get(ch)
+            if il is not None:
+                append(lower[(il + key_indices[ki % klen]) % m])
+                ki += 1
+            else:
+                append(ch)
     return OperationOutput(DataPayload.from_text("".join(out)))
 
 
@@ -186,15 +238,12 @@ def _substitution(payload: DataPayload, params: dict[str, Any]) -> OperationOutp
     sub_lower = sub_upper.lower()
 
     if params["mode"] == "encrypt":
-        mapping_u = dict(zip(plain_upper, sub_upper))
-        mapping_l = dict(zip(plain_lower, sub_lower))
+        tbl = str.maketrans(plain_upper + plain_lower, sub_upper + sub_lower)
     else:
-        mapping_u = dict(zip(sub_upper, plain_upper))
-        mapping_l = dict(zip(sub_lower, plain_lower))
+        tbl = str.maketrans(sub_upper + sub_lower, plain_upper + plain_lower)
 
-    out = "".join(mapping_u.get(c, mapping_l.get(c, c)) for c in payload.as_text())
     return OperationOutput(
-        DataPayload.from_text(out),
+        DataPayload.from_text(payload.as_text().translate(tbl)),
         meta={"substitution_alphabet": sub_upper},
     )
 
@@ -205,18 +254,17 @@ def _xor(payload: DataPayload, params: dict[str, Any]) -> OperationOutput:
     out_fmt = params["output_format"]
 
     if in_fmt == "hex":
-        cleaned = re.sub(r"(?:0[xX]|\\x|[^0-9a-fA-F])+", "", payload.as_text())
+        cleaned = _HEX_CLEAN_RE.sub("", payload.as_text())
         if len(cleaned) % 2 != 0:
             raise OperationError("Hex input must have an even number of hex digits.", code="invalid_hex")
         data = bytes.fromhex(cleaned) if cleaned else b""
     else:
         data = payload.raw
 
-    klen = len(key_bytes)
-    result = bytes(b ^ key_bytes[i % klen] for i, b in enumerate(data))
+    result = fast_xor_bytes(data, key_bytes)
 
     if out_fmt == "hex":
-        return OperationOutput(DataPayload.from_text(" ".join(f"{b:02x}" for b in result)))
+        return OperationOutput(DataPayload.from_text(result.hex(" ")))
     return OperationOutput(DataPayload.from_bytes(result))
 
 

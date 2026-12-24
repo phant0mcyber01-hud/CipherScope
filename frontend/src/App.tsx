@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api } from './api';
+import { api, hasNativeDesktopBridge } from './api';
 import { CommandPalette } from './components/CommandPalette';
 import { ExperimentsView } from './components/ExperimentsView';
 import { FileStegoView } from './components/FileStegoView';
@@ -40,12 +40,19 @@ export function App() {
   const [operations, setOperations] = useState<OperationSpec[]>([]);
   const [pluginCount, setPluginCount] = useState(0);
 
-  const isDesktop = useMemo(() => {
+  const [isDesktop, setIsDesktop] = useState<boolean>(() => {
     try {
-      return new URLSearchParams(window.location.search).get('mode') === 'desktop';
+      return hasNativeDesktopBridge() || new URLSearchParams(window.location.search).get('mode') === 'desktop';
     } catch {
       return false;
     }
+  });
+
+  useEffect(() => {
+    const markDesktop = () => setIsDesktop(true);
+    if (hasNativeDesktopBridge()) setIsDesktop(true);
+    window.addEventListener('pywebviewready', markDesktop);
+    return () => window.removeEventListener('pywebviewready', markDesktop);
   }, []);
 
   const [input, setInput] = useState(
@@ -306,7 +313,7 @@ export function App() {
     setMagic(null);
   };
 
-  const handleExportJson = () => {
+  const handleExportJson = async () => {
     const payload = {
       format: 'cipherscope-recipe/v1',
       name: 'CipherScope Recipe',
@@ -317,7 +324,13 @@ export function App() {
         breakpoint: s.breakpoint,
       })),
     };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const jsonStr = JSON.stringify(payload, null, 2);
+    const savedViaNative = await api.saveNativeJsonDialog('cipherscope-recipe.json', jsonStr);
+    if (savedViaNative !== null) {
+      if (savedViaNative) showToast('Pipeline exported');
+      return;
+    }
+    const blob = new Blob([jsonStr], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;

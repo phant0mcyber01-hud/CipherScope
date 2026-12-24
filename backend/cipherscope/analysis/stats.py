@@ -1,9 +1,9 @@
-"""Statistical cryptanalysis metrics: entropy, IC, chi-squared, n-grams, Kasiski."""
+"""Statistical cryptanalysis metrics optimized with C-backed byte counting and pre-filtered n-grams."""
 
 from __future__ import annotations
 
-import math
 from collections import Counter
+import math
 from typing import Any
 
 from cipherscope.analysis.freq_tables import EN_FREQ, RU_FREQ
@@ -12,41 +12,52 @@ from cipherscope.core.types import DataPayload
 
 
 def shannon_entropy_bytes(data: bytes) -> float:
-    if not data:
-        return 0.0
-    counts = Counter(data)
+    """Compute byte-level Shannon entropy using 256 C-level bytes.count scans (zero int boxing)."""
     n = len(data)
-    return -sum((c / n) * math.log2(c / n) for c in counts.values())
+    if n == 0:
+        return 0.0
+    log2 = math.log2
+    total = 0.0
+    count_fn = data.count
+    for b in range(256):
+        c = count_fn(b)
+        if c:
+            p = c / n
+            total -= p * log2(p)
+    return total
 
 
 def shannon_entropy_chars(text: str) -> float:
-    if not text:
-        return 0.0
-    counts = Counter(text)
     n = len(text)
-    return -sum((c / n) * math.log2(c / n) for c in counts.values())
+    if n == 0:
+        return 0.0
+    log2 = math.log2
+    counts = Counter(text)
+    return -sum((c / n) * log2(c / n) for c in counts.values())
 
 
 def index_of_coincidence(text: str, alphabet: str) -> float:
-    alpha_set = set(alphabet)
-    filtered = [ch for ch in text.upper() if ch in alpha_set]
-    n = len(filtered)
-    if n < 2:
+    counts = Counter(text.upper())
+    total = 0
+    num = 0
+    for ch in alphabet:
+        c = counts.get(ch, 0)
+        if c:
+            total += c
+            num += c * (c - 1)
+    if total < 2:
         return 0.0
-    counts = Counter(filtered)
-    return sum(c * (c - 1) for c in counts.values()) / (n * (n - 1))
+    return num / (total * (total - 1))
 
 
 def chi_squared(text: str, freq_table: dict[str, float]) -> float:
-    alpha_set = set(freq_table.keys())
-    filtered = [ch for ch in text.upper() if ch in alpha_set]
-    n = len(filtered)
+    counts = Counter(text.upper())
+    n = sum(counts.get(ch, 0) for ch in freq_table)
     if n == 0:
         return float("inf")
-    counts = Counter(filtered)
     score = 0.0
     for ch, expected_pct in freq_table.items():
-        expected = n * (expected_pct / 100.0)
+        expected = n * (expected_pct * 0.01)
         if expected > 0:
             diff = counts.get(ch, 0) - expected
             score += (diff * diff) / expected
@@ -54,7 +65,7 @@ def chi_squared(text: str, freq_table: dict[str, float]) -> float:
 
 
 def top_ngrams(text: str, n: int, limit: int = 15, alpha_only: bool = True) -> list[dict[str, Any]]:
-    src = text.upper()
+    src = text[:65536].upper()
     if alpha_only:
         src = "".join(ch for ch in src if ch.isalpha())
     if len(src) < n:
@@ -68,24 +79,31 @@ def top_ngrams(text: str, n: int, limit: int = 15, alpha_only: bool = True) -> l
 
 
 def kasiski_examination(text: str, min_len: int = 3, max_len: int = 5, max_key: int = 20) -> dict[str, Any]:
-    letters = "".join(ch for ch in text.upper() if ch.isalpha())
+    # Cap Kasiski window to 16k letters to guarantee bounded latency on large files
+    letters = "".join(ch for ch in text[:32768].upper() if ch.isalpha())[:16384]
     if len(letters) < 12:
         return {"repeats": [], "factor_counts": [], "key_length_candidates": []}
 
     positions: dict[str, list[int]] = {}
+    L = len(letters)
     for n in range(min_len, max_len + 1):
-        for i in range(len(letters) - n + 1):
+        if L < n:
+            continue
+        gram_counts = Counter(letters[i : i + n] for i in range(L - n + 1))
+        repeated_grams = {g for g, cnt in gram_counts.items() if cnt >= 2}
+        if not repeated_grams:
+            continue
+        for i in range(L - n + 1):
             seq = letters[i : i + n]
-            positions.setdefault(seq, []).append(i)
+            if seq in repeated_grams:
+                positions.setdefault(seq, []).append(i)
 
     repeats: list[dict[str, Any]] = []
     distances: list[int] = []
     for seq, idxs in positions.items():
-        if len(idxs) >= 2:
-            dists = [idxs[k + 1] - idxs[k] for k in range(len(idxs) - 1)]
-            distances.extend(dists)
-            if len(repeats) < 20:
-                repeats.append({"sequence": seq, "count": len(idxs), "distances": dists[:6]})
+        dists = [idxs[k + 1] - idxs[k] for k in range(len(idxs) - 1)]
+        distances.extend(dists)
+        repeats.append({"sequence": seq, "count": len(idxs), "distances": dists[:6]})
 
     repeats.sort(key=lambda r: (r["count"], len(r["sequence"])), reverse=True)
 
@@ -95,18 +113,16 @@ def kasiski_examination(text: str, min_len: int = 3, max_len: int = 5, max_key: 
             if d % k == 0:
                 factor_counter[k] += 1
 
-    # Also compute average IC per period 1..max_key (up to len/3)
-    upper_k = min(max_key, max(1, len(letters) // 3))
-    lang_alpha = RU if sum(1 for c in letters if "А" <= c <= "Я" or c == "Ё") > len(letters) / 2 else EN
+    upper_k = min(max_key, max(1, L // 3))
+    ru_hits = sum(1 for c in letters[:512] if ("А" <= c <= "Я") or c == "Ё")
+    lang_alpha = RU if ru_hits > min(L, 512) // 2 else EN
     expected_ic = 0.0553 if lang_alpha == RU else 0.0667
 
     ic_by_period: list[dict[str, Any]] = []
     for k in range(1, upper_k + 1):
-        slices = [letters[i::k] for i in range(k)]
-        avg_ic = sum(index_of_coincidence(s, lang_alpha) for s in slices) / k
+        avg_ic = sum(index_of_coincidence(letters[i::k], lang_alpha) for i in range(k)) / k
         ic_by_period.append({"length": k, "avg_ic": round(avg_ic, 4)})
 
-    # Combine Kasiski factor score + IC proximity into ranked key-length candidates
     max_fact = max(factor_counter.values(), default=1)
     combined: list[dict[str, Any]] = []
     for row in ic_by_period:
@@ -137,8 +153,10 @@ def kasiski_examination(text: str, min_len: int = 3, max_len: int = 5, max_key: 
 
 def analyze_text(payload: DataPayload, language: str = "auto") -> dict[str, Any]:
     text = payload.as_text(strict=False)
-    en_count = sum(1 for c in text.upper() if "A" <= c <= "Z")
-    ru_count = sum(1 for c in text.upper() if ("А" <= c <= "Я") or c == "Ё")
+    up = text.upper()
+    counts_all_upper = Counter(up)
+    en_count = sum(counts_all_upper.get(c, 0) for c in EN)
+    ru_count = sum(counts_all_upper.get(c, 0) for c in RU)
 
     if language.upper() in ("EN", "RU"):
         chosen_lang = language.upper()
@@ -147,14 +165,11 @@ def analyze_text(payload: DataPayload, language: str = "auto") -> dict[str, Any]
 
     freq_table = RU_FREQ if chosen_lang == "RU" else EN_FREQ
     alpha = RU if chosen_lang == "RU" else EN
-    alpha_set = set(alpha)
-    letters = [c for c in text.upper() if c in alpha_set]
-    counts = Counter(letters)
-    total_letters = len(letters)
+    total_letters = ru_count if chosen_lang == "RU" else en_count
 
     freq_profile = []
     for ch in alpha:
-        obs_count = counts.get(ch, 0)
+        obs_count = counts_all_upper.get(ch, 0)
         obs_pct = (obs_count / total_letters * 100.0) if total_letters else 0.0
         freq_profile.append(
             {
@@ -165,18 +180,25 @@ def analyze_text(payload: DataPayload, language: str = "auto") -> dict[str, Any]
             }
         )
 
-    # All unique char counts (useful for non-alpha/punctuation/symbols)
     all_counts = Counter(text)
     total_chars = len(text)
-    top_chars = [
-        {"char": repr(c)[1:-1] if c in "\n\r\t " else c, "count": cnt, "pct": round(cnt / total_chars * 100.0, 2)}
-        for c, cnt in all_counts.most_common(20)
-    ] if total_chars else []
+    top_chars = (
+        [
+            {
+                "char": repr(c)[1:-1] if c in "\n\r\t " else c,
+                "count": cnt,
+                "pct": round(cnt / total_chars * 100.0, 2),
+            }
+            for c, cnt in all_counts.most_common(20)
+        ]
+        if total_chars
+        else []
+    )
 
-    ic_en = index_of_coincidence(text, EN)
-    ic_ru = index_of_coincidence(text, RU)
-    chi_en = chi_squared(text, EN_FREQ) if en_count else None
-    chi_ru = chi_squared(text, RU_FREQ) if ru_count else None
+    ic_en = index_of_coincidence(up, EN)
+    ic_ru = index_of_coincidence(up, RU)
+    chi_en = chi_squared(up, EN_FREQ) if en_count else None
+    chi_ru = chi_squared(up, RU_FREQ) if ru_count else None
 
     return {
         "language": chosen_lang,
@@ -193,7 +215,7 @@ def analyze_text(payload: DataPayload, language: str = "auto") -> dict[str, Any]
         "expected_ic": 0.0553 if chosen_lang == "RU" else 0.0667,
         "freq_profile": freq_profile,
         "top_chars": top_chars,
-        "bigrams": top_ngrams(text, 2, 15),
-        "trigrams": top_ngrams(text, 3, 15),
-        "kasiski": kasiski_examination(text),
+        "bigrams": top_ngrams(up, 2, 15),
+        "trigrams": top_ngrams(up, 3, 15),
+        "kasiski": kasiski_examination(up),
     }

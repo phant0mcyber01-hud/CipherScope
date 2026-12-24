@@ -12,6 +12,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useTelemetryWorker } from '../hooks/useTelemetryWorker';
+import { api, hasNativeDesktopBridge } from '../api';
 import { t } from '../i18n';
 import { SAMPLE_PRESETS, type SamplePreset } from '../samples';
 import type { AnalyzeResult, Lang, MagicResult, PipelineResult } from '../types';
@@ -239,7 +240,14 @@ export function IOPane({
 
             <button
               type="button"
-              onClick={() => fileRef.current?.click()}
+              onClick={async () => {
+                if (hasNativeDesktopBridge()) {
+                  const picked = await api.pickNativeTextFile();
+                  if (picked) setInput(picked.content);
+                  return;
+                }
+                fileRef.current?.click();
+              }}
               className="flex items-center gap-1 rounded-md border border-borderline bg-elevated px-2 py-1 text-xs text-cs-text hover:border-borderstrong"
             >
               <FileUp className="h-3.5 w-3.5 text-cs-dim" aria-hidden="true" />

@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { AlertTriangle, FileSearch, Layers, Search, Upload } from 'lucide-react';
-import { api } from '../api';
+import { api, hasNativeDesktopBridge } from '../api';
 import { t } from '../i18n';
 import type { FileInspectResult, Lang, StegoResult } from '../types';
 
@@ -13,6 +13,7 @@ export function FileStegoView({ lang, onSendToWorkbench }: FileStegoViewProps) {
   const tr = t(lang);
   const inputRef = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
+  const [nativeFilename, setNativeFilename] = useState<string>('');
   const [inspectData, setInspectData] = useState<FileInspectResult | null>(null);
   const [stegoData, setStegoData] = useState<StegoResult | null>(null);
   const [loading, setLoading] = useState(false);
@@ -46,13 +47,36 @@ export function FileStegoView({ lang, onSendToWorkbench }: FileStegoViewProps) {
     }
   };
 
+  const handleNativeBrowse = async () => {
+    setError('');
+    setLoading(true);
+    try {
+      const picked = await api.pickNativeBinaryFile();
+      if (picked) {
+        setFile(null);
+        setNativeFilename(picked.filename);
+        setInspectData(picked.inspect);
+        setStegoData(picked.stego);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const refreshStego = async () => {
-    if (!file) return;
+    if (!file && !nativeFilename) return;
     setLoading(true);
     setError('');
     try {
-      const st = await api.stegoFile(file, channels, bitPlane, planeChannel);
-      setStegoData(st);
+      if (!file && nativeFilename) {
+        const st = await api.refreshNativeStego(channels, bitPlane, planeChannel);
+        if (st) setStegoData(st);
+      } else if (file) {
+        const st = await api.stegoFile(file, channels, bitPlane, planeChannel);
+        setStegoData(st);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -66,23 +90,32 @@ export function FileStegoView({ lang, onSendToWorkbench }: FileStegoViewProps) {
 
   return (
     <div className="mx-auto max-w-7xl space-y-4 p-4">
-      {/* Semantic Button Dropzone */}
+      {/* Semantic Button Dropzone (uses Native OS Explorer Dialog in Desktop mode) */}
       <button
         type="button"
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => {
           e.preventDefault();
           const f = e.dataTransfer.files?.[0];
-          if (f) handleFileSelected(f);
+          if (f) {
+            setNativeFilename('');
+            handleFileSelected(f);
+          }
         }}
-        onClick={() => inputRef.current?.click()}
+        onClick={() => {
+          if (hasNativeDesktopBridge()) {
+            handleNativeBrowse();
+          } else {
+            inputRef.current?.click();
+          }
+        }}
         className="bench-grid-bg flex w-full cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed border-borderstrong bg-surface/80 px-6 py-8 text-center hover:border-signal hover:bg-surface"
       >
         <span className="mb-2.5 flex h-10 w-10 items-center justify-center rounded-md border border-borderline bg-elevated text-signal">
           <Upload className="h-4 w-4" aria-hidden="true" />
         </span>
         <span className="font-display text-sm font-semibold text-cs-text">
-          {file ? file.name : tr.uploadPrompt}
+          {file ? file.name : nativeFilename || tr.uploadPrompt}
         </span>
         <span className="mt-1 text-xs text-cs-muted">{tr.uploadHint}</span>
       </button>

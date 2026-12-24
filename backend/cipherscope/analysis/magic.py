@@ -16,11 +16,16 @@ from cipherscope.analysis.freq_tables import (
     RU_FREQ,
 )
 from cipherscope.analysis.stats import chi_squared, index_of_coincidence
+from cipherscope.ciphers.classic import _single_byte_xor_table, fast_xor_bytes
 from cipherscope.core.alphabets import EN, RU
 from cipherscope.core.limits import DEFAULT_MAGIC_TIMEOUT_MS, MAX_MAGIC_TIMEOUT_MS
 from cipherscope.core.registry import registry
 from cipherscope.core.types import DataPayload, OperationError
 from cipherscope.modules.liber_primus.gematria import count_runes
+
+_NONPRINTABLE_ASCII = bytes(
+    b for b in range(256) if not (32 <= b <= 126 or b in (9, 10, 13))
+)
 
 
 def _score_english(text: str) -> float:
@@ -131,40 +136,51 @@ def _run_op(op_id: str, payload: DataPayload, params: dict[str, Any]) -> DataPay
 
 def _guess_vigenere_key(text: str, alpha: str, freq_table: dict[str, float], key_len: int) -> str:
     upper = alpha.upper()
-    alpha_set = set(upper)
-    letters = [c for c in text.upper() if c in alpha_set]
     m = len(upper)
     idx_map = {c: i for i, c in enumerate(upper)}
+    expected_vec = [freq_table[c] * 0.01 for c in upper]
+    letter_idxs = [idx_map[c] for c in text.upper() if c in idx_map]
+
     key_shifts: list[int] = []
     for pos in range(key_len):
-        col = letters[pos::key_len]
-        if not col:
+        col = letter_idxs[pos::key_len]
+        col_n = len(col)
+        if col_n == 0:
             key_shifts.append(0)
             continue
+        hist = [0] * m
+        for idx in col:
+            hist[idx] += 1
         best_shift = 0
         best_chi = float("inf")
         for shift in range(m):
-            shifted = "".join(upper[(idx_map[c] - shift) % m] for c in col)
-            val = chi_squared(shifted, freq_table)
+            val = 0.0
+            for plain_i in range(m):
+                exp = col_n * expected_vec[plain_i]
+                if exp > 0.0:
+                    obs = hist[(plain_i + shift) % m]
+                    diff = obs - exp
+                    val += (diff * diff) / exp
             if val < best_chi:
                 best_chi = val
                 best_shift = shift
         key_shifts.append(best_shift)
 
-    # Coordinate-descent refinement on full text score to fix noisy short columns
-    is_ru = alpha == RU
-    scorer = _score_russian if is_ru else _score_english
+    # Fast coordinate-descent refinement on full text readability score
+    scorer = _score_russian if alpha == RU else _score_english
+    sample_text = text[:2048]
+    sample_tokens: list[int] = [idx_map.get(ch.upper(), -1) for ch in sample_text]
 
     def _decrypt_with(shifts: list[int]) -> str:
-        out = []
+        out: list[str] = []
+        append = out.append
         ki = 0
-        for ch in text:
-            up = ch.upper()
-            if up in idx_map:
-                out.append(upper[(idx_map[up] - shifts[ki % key_len]) % m])
+        for raw_ch, tok in zip(sample_text, sample_tokens):
+            if tok >= 0:
+                append(upper[(tok - shifts[ki % key_len]) % m])
                 ki += 1
             else:
-                out.append(ch)
+                append(raw_ch)
         return "".join(out)
 
     cur_score = scorer(_decrypt_with(key_shifts))
@@ -223,8 +239,8 @@ def _guess_xor_key_repeating(data: bytes, max_klen: int = 8) -> bytes | None:
             best_b = 0
             best_col_score = -1000.0
             for kb in range(256):
-                dec = bytes(b ^ kb for b in col)
-                if not all(32 <= b <= 126 or b in (9, 10, 13) for b in dec):
+                dec = col if kb == 0 else col.translate(_single_byte_xor_table(kb))
+                if dec.translate(None, _NONPRINTABLE_ASCII) != dec:
                     continue
                 txt = dec.decode("ascii", errors="ignore")
                 sc = sum(EN_FREQ.get(c.upper(), 0.0) for c in txt) + txt.count(" ") * 14.0
@@ -232,7 +248,7 @@ def _guess_xor_key_repeating(data: bytes, max_klen: int = 8) -> bytes | None:
                     best_col_score = sc
                     best_b = kb
             key.append(best_b)
-        dec_full = bytes(b ^ key[i % k] for i, b in enumerate(data))
+        dec_full = fast_xor_bytes(data, bytes(key))
         try:
             txt = dec_full.decode("utf-8")
         except UnicodeDecodeError:
@@ -496,14 +512,16 @@ def run_magic(
                         f"Изгородь ({rails} рельсы)",
                     )
 
-        # 6. Single-byte XOR (1..255)
+        # 6. Single-byte XOR (1..255) using C-level bytes.translate
         raw_cur = current.raw
         if 4 <= len(raw_cur) <= 8192:
+            max_bad = int(len(raw_cur) * 0.15)
             for kb in range(1, 256):
                 if kb % 32 == 0 and expired():
                     return
-                dec = bytes(b ^ kb for b in raw_cur)
-                if sum(1 for b in dec if 32 <= b <= 126 or b in (9, 10, 13)) / len(dec) < 0.85:
+                dec = raw_cur.translate(_single_byte_xor_table(kb))
+                # Fast C-level printable ratio rejection via translate deletion
+                if len(dec.translate(None, _NONPRINTABLE_ASCII)) < len(dec) - max_bad:
                     continue
                 try:
                     txt_x = dec.decode("utf-8")
@@ -525,7 +543,7 @@ def run_magic(
             if len(raw_cur) >= 16 and not expired():
                 rkey = _guess_xor_key_repeating(raw_cur, max_klen=8)
                 if rkey:
-                    dec_r = bytes(b ^ rkey[i % len(rkey)] for i, b in enumerate(raw_cur))
+                    dec_r = fast_xor_bytes(raw_cur, rkey)
                     key_hex = rkey.hex()
                     record(
                         prefix_recipe + [{"op_id": "xor", "params": {"key": key_hex, "key_format": "hex", "input_format": "raw", "output_format": "raw"}}],
