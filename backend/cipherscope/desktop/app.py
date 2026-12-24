@@ -13,13 +13,14 @@ from cipherscope.analysis.magic import run_magic
 from cipherscope.analysis.stats import analyze_text
 from cipherscope.core.limits import DEFAULT_MAGIC_TIMEOUT_MS, MAX_UPLOAD_BYTES, check_input_size
 from cipherscope.core.registry import initialize_registry
-from cipherscope.core.types import DataPayload
+from cipherscope.core.types import DataPayload, OperationError
 from cipherscope.files.inspector import inspect_file
 from cipherscope.files.stego import analyze_stego
 from cipherscope.pipeline.engine import run_pipeline
 from cipherscope.storage.db import StorageDB
 
 _STEGO_TYPES = {"PNG", "JPEG", "GIF87a", "GIF89a", "BMP", "WEBP", "WAV"}
+DESKTOP_USER_AGENT = "CipherScopeDesktop/0.2"
 
 
 def _repo_root() -> Path:
@@ -34,6 +35,20 @@ def _find_free_port(preferred: int = 8765, host: str = "127.0.0.1") -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind((host, 0))
         return int(s.getsockname()[1])
+
+
+def _open_dialog_mode(webview_mod: Any) -> Any:
+    file_dialog = getattr(webview_mod, "FileDialog", None)
+    if file_dialog is not None and hasattr(file_dialog, "OPEN"):
+        return file_dialog.OPEN
+    return webview_mod.OPEN_DIALOG
+
+
+def _save_dialog_mode(webview_mod: Any) -> Any:
+    file_dialog = getattr(webview_mod, "FileDialog", None)
+    if file_dialog is not None and hasattr(file_dialog, "SAVE"):
+        return file_dialog.SAVE
+    return webview_mod.SAVE_DIALOG
 
 
 class CipherScopeDesktopBridge:
@@ -65,14 +80,20 @@ class CipherScopeDesktopBridge:
         }
 
     def run_pipeline(self, input_text: str, steps: list[dict[str, Any]]) -> dict[str, Any]:
-        return run_pipeline(DataPayload.from_text(input_text), steps)
+        try:
+            return run_pipeline(DataPayload.from_text(input_text), steps)
+        except OperationError as exc:
+            raise ValueError(exc.message) from exc
 
     def analyze(self, input_text: str, language: str = "auto") -> dict[str, Any]:
-        payload = DataPayload.from_text(input_text)
-        return {
-            "detections": detect_input(payload),
-            "stats": analyze_text(payload, language=language),
-        }
+        try:
+            payload = DataPayload.from_text(input_text)
+            return {
+                "detections": detect_input(payload),
+                "stats": analyze_text(payload, language=language),
+            }
+        except OperationError as exc:
+            raise ValueError(exc.message) from exc
 
     def magic(
         self,
@@ -80,13 +101,16 @@ class CipherScopeDesktopBridge:
         language: str = "auto",
         timeout_ms: int = DEFAULT_MAGIC_TIMEOUT_MS,
     ) -> dict[str, Any]:
-        return run_magic(
-            DataPayload.from_text(input_text),
-            max_results=12,
-            timeout_ms=timeout_ms,
-            depth=2,
-            language=language,
-        )
+        try:
+            return run_magic(
+                DataPayload.from_text(input_text),
+                max_results=12,
+                timeout_ms=timeout_ms,
+                depth=2,
+                language=language,
+            )
+        except OperationError as exc:
+            raise ValueError(exc.message) from exc
 
     def inspect_file_base64(
         self,
@@ -95,9 +119,12 @@ class CipherScopeDesktopBridge:
         min_string_len: int = 4,
         hex_bytes: int = 2048,
     ) -> dict[str, Any]:
-        data = base64.b64decode(b64_data)
-        self._last_binary_path = None
-        return inspect_file(data, filename=filename, min_string_len=min_string_len, hex_bytes=hex_bytes)
+        try:
+            data = base64.b64decode(b64_data)
+            self._last_binary_path = None
+            return inspect_file(data, filename=filename, min_string_len=min_string_len, hex_bytes=hex_bytes)
+        except OperationError as exc:
+            raise ValueError(exc.message) from exc
 
     def stego_file_base64(
         self,
@@ -108,16 +135,19 @@ class CipherScopeDesktopBridge:
         plane_channel: str = "R",
         max_bytes: int = 512,
     ) -> dict[str, Any]:
-        data = base64.b64decode(b64_data)
-        return analyze_stego(
-            data,
-            filename=filename,
-            channels=channels,
-            bit_plane=bit_plane,
-            plane_channel=plane_channel,
-            max_bytes=max_bytes,
-            include_planes=True,
-        )
+        try:
+            data = base64.b64decode(b64_data)
+            return analyze_stego(
+                data,
+                filename=filename,
+                channels=channels,
+                bit_plane=bit_plane,
+                plane_channel=plane_channel,
+                max_bytes=max_bytes,
+                include_planes=True,
+            )
+        except OperationError as exc:
+            raise ValueError(exc.message) from exc
 
     # --- Native OS File Dialogs (Direct Disk I/O, Zero Browser Upload) ---
 
@@ -126,26 +156,29 @@ class CipherScopeDesktopBridge:
             return None
         import webview  # type: ignore
 
-        result = self._window.create_file_dialog(webview.OPEN_DIALOG, allow_multiple=False)
+        result = self._window.create_file_dialog(_open_dialog_mode(webview), allow_multiple=False)
         if not result:
             return None
         picked = Path(result[0] if isinstance(result, (list, tuple)) else result)
-        data = picked.read_bytes()
-        check_input_size(data, limit=MAX_UPLOAD_BYTES, label="Selected file")
-        self._last_binary_path = picked
-        info = inspect_file(data, filename=picked.name, min_string_len=min_string_len, hex_bytes=hex_bytes)
-        stego = None
-        if info["file_type"] in _STEGO_TYPES:
-            stego = analyze_stego(
-                data,
-                filename=picked.name,
-                channels="RGB",
-                bit_plane=0,
-                plane_channel="R",
-                max_bytes=512,
-                include_planes=True,
-            )
-        return {"filename": picked.name, "inspect": info, "stego": stego}
+        try:
+            data = picked.read_bytes()
+            check_input_size(data, limit=MAX_UPLOAD_BYTES, label="Selected file")
+            self._last_binary_path = picked
+            info = inspect_file(data, filename=picked.name, min_string_len=min_string_len, hex_bytes=hex_bytes)
+            stego = None
+            if info["file_type"] in _STEGO_TYPES:
+                stego = analyze_stego(
+                    data,
+                    filename=picked.name,
+                    channels="RGB",
+                    bit_plane=0,
+                    plane_channel="R",
+                    max_bytes=512,
+                    include_planes=True,
+                )
+            return {"filename": picked.name, "inspect": info, "stego": stego}
+        except OperationError as exc:
+            raise ValueError(exc.message) from exc
 
     def refresh_last_stego(
         self,
@@ -156,28 +189,35 @@ class CipherScopeDesktopBridge:
     ) -> dict[str, Any] | None:
         if self._last_binary_path is None or not self._last_binary_path.is_file():
             return None
-        data = self._last_binary_path.read_bytes()
-        return analyze_stego(
-            data,
-            filename=self._last_binary_path.name,
-            channels=channels,
-            bit_plane=bit_plane,
-            plane_channel=plane_channel,
-            max_bytes=max_bytes,
-            include_planes=True,
-        )
+        try:
+            data = self._last_binary_path.read_bytes()
+            return analyze_stego(
+                data,
+                filename=self._last_binary_path.name,
+                channels=channels,
+                bit_plane=bit_plane,
+                plane_channel=plane_channel,
+                max_bytes=max_bytes,
+                include_planes=True,
+            )
+        except OperationError as exc:
+            raise ValueError(exc.message) from exc
 
     def pick_text_file(self) -> dict[str, str] | None:
         if self._window is None:
             return None
         import webview  # type: ignore
 
-        result = self._window.create_file_dialog(webview.OPEN_DIALOG, allow_multiple=False)
+        result = self._window.create_file_dialog(_open_dialog_mode(webview), allow_multiple=False)
         if not result:
             return None
         picked = Path(result[0] if isinstance(result, (list, tuple)) else result)
-        check_input_size(picked.read_bytes(), limit=MAX_UPLOAD_BYTES, label="Selected file")
-        return {"filename": picked.name, "content": picked.read_text(encoding="utf-8", errors="replace")}
+        try:
+            raw = picked.read_bytes()
+            check_input_size(raw, limit=MAX_UPLOAD_BYTES, label="Selected file")
+            return {"filename": picked.name, "content": raw.decode("utf-8", errors="replace")}
+        except OperationError as exc:
+            raise ValueError(exc.message) from exc
 
     def save_json_dialog(self, default_name: str, json_content: str) -> bool:
         if self._window is None:
@@ -185,7 +225,7 @@ class CipherScopeDesktopBridge:
         import webview  # type: ignore
 
         result = self._window.create_file_dialog(
-            webview.SAVE_DIALOG,
+            _save_dialog_mode(webview),
             save_filename=default_name,
             file_types=("JSON Files (*.json)", "All files (*.*)"),
         )
@@ -253,16 +293,22 @@ def launch_desktop(width: int = 1440, height: int = 900) -> int:
         min_size=(1024, 680),
         background_color="#0B0E13",
         text_select=True,
+        zoomable=True,
     )
     bridge.attach_window(window)
 
     if sys.platform == "win32":
         try:
-            webview.start(gui="edgechromium", http_server=True, private_mode=False)
+            webview.start(
+                gui="edgechromium",
+                http_server=True,
+                user_agent=DESKTOP_USER_AGENT,
+                private_mode=False,
+            )
             return 0
         except Exception:
             pass
-    webview.start(http_server=True, private_mode=False)
+    webview.start(http_server=True, user_agent=DESKTOP_USER_AGENT, private_mode=False)
     return 0
 
 

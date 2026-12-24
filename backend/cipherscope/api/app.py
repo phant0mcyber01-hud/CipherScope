@@ -246,8 +246,8 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Recipe not found.")
         return {"deleted": True, "id": recipe_id}
 
-    # --- Static Frontend Hosting ---
-    dist_dir = _repo_root() / "frontend" / "dist"
+    # --- Static Frontend Hosting (with strict path-traversal containment) ---
+    dist_dir = (_repo_root() / "frontend" / "dist").resolve()
     if dist_dir.exists() and (dist_dir / "index.html").exists():
         assets_dir = dist_dir / "assets"
         if assets_dir.exists():
@@ -257,9 +257,13 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         def serve_spa(full_path: str):
             if full_path.startswith("api/"):
                 raise HTTPException(status_code=404, detail="API endpoint not found.")
-            candidate = dist_dir / full_path
-            if full_path and candidate.exists() and candidate.is_file():
-                return FileResponse(str(candidate))
+            if full_path:
+                try:
+                    candidate = (dist_dir / full_path).resolve()
+                    if candidate.is_relative_to(dist_dir) and candidate.is_file():
+                        return FileResponse(str(candidate))
+                except (OSError, ValueError):
+                    pass
             return FileResponse(str(dist_dir / "index.html"))
 
     return app

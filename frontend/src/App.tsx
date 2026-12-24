@@ -506,8 +506,21 @@ export function App() {
             onRunMagic={handleRunMagic}
             onLoadSample={handleLoadSample}
             onSwapIO={() => {
-              if (pipelineResult?.output.text) {
-                setInput(pipelineResult.output.text);
+              const out = pipelineResult?.output;
+              if (!out) return;
+              if (out.is_binary && out.hex) {
+                setInput(out.hex);
+                setSteps([
+                  {
+                    uid: makeUid(),
+                    op_id: 'hex_decode',
+                    params: {},
+                    enabled: true,
+                    breakpoint: false,
+                  },
+                ]);
+              } else if (out.text) {
+                setInput(out.text);
                 setSteps([]);
               }
             }}

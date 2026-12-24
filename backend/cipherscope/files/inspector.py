@@ -104,8 +104,11 @@ def _extract_png_text_chunks(data: bytes) -> dict[str, str]:
     if not data.startswith(b"\x89PNG\r\n\x1a\n"):
         return meta
     pos = 8
-    while pos + 8 <= len(data):
+    total = len(data)
+    while pos + 12 <= total:
         length = struct.unpack(">I", data[pos : pos + 4])[0]
+        if pos + 12 + length > total:
+            break
         ctype = data[pos + 4 : pos + 8]
         chunk_data = data[pos + 8 : pos + 8 + length]
         pos += 12 + length

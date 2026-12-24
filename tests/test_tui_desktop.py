@@ -6,12 +6,21 @@ import asyncio
 import base64
 import io
 from pathlib import Path
+import warnings
 
+import pytest
+import webview
 from PIL import Image
 
+import cipherscope
 from cipherscope.ciphers.classic import fast_xor_bytes
 from cipherscope.cli.main import main as cli_main
-from cipherscope.desktop.app import CipherScopeDesktopBridge, _find_free_port
+from cipherscope.desktop.app import (
+    CipherScopeDesktopBridge,
+    _find_free_port,
+    _open_dialog_mode,
+    _save_dialog_mode,
+)
 from cipherscope.tui.app import CipherScopeTUI
 
 
@@ -110,6 +119,60 @@ def test_zero_http_desktop_ipc_bridge(tmp_path: Path):
     exp = bridge.create_experiment({"title": "IPC Exp", "input_text": "KHOOR", "recipe": [{"op_id": "rot13", "params": {}}]})
     assert len(bridge.list_experiments()["experiments"]) == 1
     assert bridge.delete_experiment(exp["id"])["deleted"] is True
+
+    # Step errors are captured cleanly in result['errors'], while direct file/limit errors raise clean ValueError
+    err_res = bridge.run_pipeline("ABC", [{"op_id": "hex_decode", "params": {}}])
+    assert len(err_res["errors"]) == 1 and "even" in err_res["errors"][0]["message"].lower()
+
+    with pytest.raises(ValueError, match="Could not open image"):
+        bridge.stego_file_base64("bad.png", base64.b64encode(b"not_an_image").decode("ascii"))
+
+    # Verify FileDialog enum resolution emits zero deprecation warnings on pywebview 6+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        _ = _open_dialog_mode(webview)
+        _ = _save_dialog_mode(webview)
+        assert not any("deprecated" in str(w.message).lower() for w in caught)
+
+
+def test_tui_lossless_binary_swap_and_version():
+    assert cipherscope.__version__ == "0.2.0"
+
+    async def _run():
+        # XOR with 0xFF produces non-UTF8 raw binary bytes (0x80..0xDF)
+        app = CipherScopeTUI(initial_text="Secret!")
+        async with app.run_test(size=(130, 38)) as pilot:
+            app.recipe = [
+                {
+                    "op_id": "xor",
+                    "params": {"key": "ff", "key_format": "hex", "input_format": "raw", "output_format": "raw"},
+                    "enabled": True,
+                    "breakpoint": False,
+                }
+            ]
+            app.action_bake()
+            await pilot.pause()
+            assert app.last_output_is_binary is True
+
+            # F7 (Out -> In) must preserve exact binary stream via Hex + From Hex step
+            await pilot.press("f7")
+            await pilot.pause()
+            assert len(app.recipe) == 1 and app.recipe[0]["op_id"] == "hex_decode"
+
+            # Appending XOR 0xFF again recovers the exact original plaintext losslessly
+            app.recipe.append(
+                {
+                    "op_id": "xor",
+                    "params": {"key": "ff", "key_format": "hex", "input_format": "raw", "output_format": "raw"},
+                    "enabled": True,
+                    "breakpoint": False,
+                }
+            )
+            app.action_bake()
+            await pilot.pause()
+            assert app.query_one("#output-text").text == "Secret!"
+
+    asyncio.run(_run())
 
 
 def test_fast_xor_multi_chunk_alignment_and_cli_banner():

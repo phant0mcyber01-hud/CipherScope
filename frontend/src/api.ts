@@ -55,21 +55,25 @@ declare global {
   }
 }
 
+export function hasNativeDesktopBridge(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (
+    Boolean(window.pywebview) ||
+    (typeof navigator !== 'undefined' && navigator.userAgent.includes('CipherScopeDesktop'))
+  );
+}
+
 async function getDesktopBridge(): Promise<PyWebViewBridge | null> {
   if (typeof window === 'undefined') return null;
   if (window.pywebview?.api) return window.pywebview.api;
-  if ('pywebview' in window) {
+  if (hasNativeDesktopBridge() || window.location.pathname.endsWith('/index.html')) {
     return new Promise((resolve) => {
       const done = () => resolve(window.pywebview?.api ?? null);
       window.addEventListener('pywebviewready', done, { once: true });
-      window.setTimeout(done, 450);
+      window.setTimeout(done, 1800);
     });
   }
   return null;
-}
-
-export function hasNativeDesktopBridge(): boolean {
-  return typeof window !== 'undefined' && Boolean(window.pywebview);
 }
 
 function fileToBase64(file: File): Promise<string> {

@@ -127,3 +127,15 @@ def test_sqlite_storage_and_api_end_to_end(tmp_path: Path):
     eid = created.json()["id"]
     assert len(client.get("/api/experiments").json()["experiments"]) == 1
     assert client.delete(f"/api/experiments/{eid}").status_code == 200
+
+    # Verify static SPA path traversal protection
+    traversal = client.get("/..%2f..%2fpyproject.toml")
+    assert "[build-system]" not in traversal.text
+
+
+def test_corrupted_png_chunk_bounds_safety():
+    # Craft a PNG header with a tEXt chunk claiming 999999 bytes length on a 32-byte buffer
+    malformed_png = b"\x89PNG\r\n\x1a\n\x00\x0f\x42\x3ftEXtTitle\x00Truncated"
+    insp = inspect_file(malformed_png, filename="corrupt.png")
+    assert insp["file_type"] == "PNG"
+    assert "PNG:Title" not in insp["metadata"]

@@ -290,6 +290,8 @@ class CipherScopeTUI(App[None]):
         self.selected_step_idx: int = 0 if self.recipe else -1
         self.initial_input = initial_text if initial_text is not None else TUI_SAMPLES[0][1]
         self.last_output_text: str = ""
+        self.last_output_hex: str = ""
+        self.last_output_is_binary: bool = False
         self.last_lsb_ascii: str = ""
         self.magic_candidates: list[dict[str, Any]] = []
         self._rebuilding_params = False
@@ -723,6 +725,8 @@ class CipherScopeTUI(App[None]):
         res = run_pipeline(payload, self.recipe)
         out = res["output"]
         self.last_output_text = out["text"]
+        self.last_output_hex = out["hex"]
+        self.last_output_is_binary = bool(out["is_binary"])
 
         out_area = self.query_one("#output-text", TextArea)
         if res["errors"]:
@@ -900,7 +904,15 @@ class CipherScopeTUI(App[None]):
             )
 
     def action_swap_io(self) -> None:
-        if self.last_output_text:
+        if self.last_output_is_binary and self.last_output_hex:
+            self._set_input_programmatically(self.last_output_hex)
+            self.recipe = [{"op_id": "hex_decode", "params": {}, "enabled": True, "breakpoint": False}]
+            self.selected_step_idx = 0
+            self._refresh_recipe_list()
+            self._rebuild_param_editor()
+            self.action_bake()
+            self.notify("Binary output transferred as Hex (+ From Hex)")
+        elif self.last_output_text:
             self._set_input_programmatically(self.last_output_text)
             self.recipe = []
             self.selected_step_idx = -1

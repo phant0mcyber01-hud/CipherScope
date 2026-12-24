@@ -1,3 +1,3 @@
-"""CipherScope: extensible cryptanalysis framework and CyberChef-inspired workbench."""
+"""CipherScope: extensible cryptanalysis framework with Native Desktop IPC and Terminal TUI workbenches."""
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

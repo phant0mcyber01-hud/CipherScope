@@ -13,6 +13,9 @@ from cipherscope.core.limits import MAX_UPLOAD_BYTES, check_input_size
 from cipherscope.core.types import OperationError
 from cipherscope.files.inspector import detect_file_type
 
+# Guard against malicious decompression-bomb images
+Image.MAX_IMAGE_PIXELS = 40_000_000
+
 
 def _bits_to_bytes(bits: list[int], msb_first: bool = True) -> bytes:
     out = bytearray()
@@ -68,20 +71,25 @@ def extract_image_lsb(
         raise OperationError(f"Could not open image for LSB analysis: {exc}", code="invalid_image") from exc
 
     ch_order = channels.upper()
+    bands = img.getbands()
+    num_bands = len(bands)
     mode_map = {"R": 0, "G": 1, "B": 2, "A": 3}
-    selected = [mode_map[c] for c in ch_order if c in mode_map and (mode_map[c] < len(img.getbands()))]
+    selected = [mode_map[c] for c in ch_order if c in mode_map and mode_map[c] < num_bands]
     if not selected:
-        selected = [0, 1, 2][: len(img.getbands())]
+        selected = list(range(min(3, num_bands)))
+
+    # Decode only the top scanlines required for needed_bits (avoids 16M-tuple allocation on 4K images)
+    bits_per_row = max(1, img.width * len(selected))
+    rows_needed = min(img.height, (needed_bits // bits_per_row) + 2)
+    cropped = img.crop((0, 0, img.width, rows_needed))
+    raw_bytes = cropped.tobytes()
 
     bits: list[int] = []
-    pixels = img.get_flattened_data() if hasattr(img, "get_flattened_data") else img.getdata()
+    append_bit = bits.append
     mask = 1 << bit
-    for px in pixels:
-        if isinstance(px, int):
-            bits.append(1 if (px & mask) else 0)
-        else:
-            for ci in selected:
-                bits.append(1 if (px[ci] & mask) else 0)
+    for px_offset in range(0, len(raw_bytes), num_bands):
+        for ci in selected:
+            append_bit(1 if (raw_bytes[px_offset + ci] & mask) else 0)
         if len(bits) >= needed_bits:
             break
 
